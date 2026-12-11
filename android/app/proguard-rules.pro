@@ -19,3 +19,7 @@
 
 # Preserve metadata used by Kotlin/Compose and libxposed callback discovery.
 -keepattributes RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations,AnnotationDefault,Signature,InnerClasses,EnclosingMethod
+
+# 端侧 MiMo：provider 由 manifest 引用，worker 跨进程反射调用 aiservice 的类，
+# 保留整包原名，便于 logcat 与既有安装版本对比排查。
+-keep class io.github.hyperisland.mimo.** { *; }
