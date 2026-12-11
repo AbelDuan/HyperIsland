@@ -34,9 +34,11 @@ object MiMoProtocol {
     const val KEY_ERROR = "error"
     const val KEY_READY = "ready"
     const val KEY_DETAIL = "detail"
+    const val KEY_STAGE = "stage"
 
     const val MSG_JOB = 1
     const val MSG_RESULT = 2
+    const val MSG_STATE = 3
 
     const val MIN_TOKENS = 16
     const val MAX_TOKENS = 512

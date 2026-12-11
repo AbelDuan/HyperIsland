@@ -1511,4 +1511,8 @@
     <string name="ai_local_hint">使用系统端侧 MiMo：请在 LSPosed 中给 HyperIsland 勾选「小米 AI 服务（com.xiaomi.aiservice）」作用域，并重启一次。</string>
     <string name="ai_local_unavailable">端侧模型未就绪：请确认已勾选小米 AI 服务作用域并重启</string>
     <string name="ai_prompt_section">提示词</string>
+    <string name="ai_local_state">状态：%1$s · %2$s</string>
+    <string name="ai_local_state_ready">worker 已就绪</string>
+    <string name="ai_local_state_idle">未连接</string>
+    <string name="ai_local_state_refresh">刷新状态</string>
 </resources>

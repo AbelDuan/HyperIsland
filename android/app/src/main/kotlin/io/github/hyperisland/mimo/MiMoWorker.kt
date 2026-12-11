@@ -100,6 +100,7 @@ object MiMoWorker {
             context.contentResolver.call(Uri.parse(MiMoProtocol.URI), MiMoProtocol.METHOD_ATTACH, null, extras)
             status = "attached"
             Log.i(TAG, "attached to broker")
+            report("installed")
         } catch (t: Throwable) {
             status = "waiting-broker"
             Log.w(TAG, "attach failed: ${t.javaClass.simpleName}")
@@ -139,6 +140,7 @@ object MiMoWorker {
                 putString(MiMoProtocol.KEY_ERROR, describe(result.exceptionOrNull()))
             }
         }
+        if (result.isFailure) report("error:${describe(result.exceptionOrNull())}")
         val message = Message.obtain(null, MiMoProtocol.MSG_RESULT).apply { data = bundle }
         handlerRef.post {
             val target = broker ?: return@post
@@ -153,6 +155,18 @@ object MiMoWorker {
     }
 
     // ── 反射：小米 LLMKit ──────────────────────────────────────────────────────
+
+    private fun report(stage: String) {
+        val handlerRef = handler ?: return
+        val target = broker ?: return
+        val message = Message.obtain(null, MiMoProtocol.MSG_STATE).apply {
+            data = Bundle().apply { putString(MiMoProtocol.KEY_STAGE, stage) }
+        }
+        handlerRef.post {
+            runCatching { target.send(message) }
+                .onFailure { Log.w(TAG, "report($stage) failed: ${it.javaClass.simpleName}") }
+        }
+    }
 
     private fun cls(name: String): Class<*> = Class.forName(name, true, loader)
 
@@ -192,6 +206,7 @@ object MiMoWorker {
             .getConstructor(Context::class.java)
             .newInstance(appContext)
         Log.i(TAG, "LLMKit reflected")
+        report("llmkit")
     }
 
     private fun initModel() {
@@ -242,6 +257,7 @@ object MiMoWorker {
         initialized = true
         status = "ready"
         Log.i(TAG, "model ready (${if (warm) "warm" else "cold"})")
+        report("ready")
     }
 
     private fun generate(prompt: String, maxTokens: Int, temperature: Double): String {

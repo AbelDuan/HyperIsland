@@ -1505,4 +1505,8 @@
     <string name="ai_local_hint">Uses the system MiMo model through Xiaomi AI Service. Enable the HyperIsland scope for com.xiaomi.aiservice in LSPosed, then reboot once.</string>
     <string name="ai_local_unavailable">On-device model not ready: check the Xiaomi AI Service scope and reboot</string>
     <string name="ai_prompt_section">Prompt</string>
+    <string name="ai_local_state">Status: %1$s · %2$s</string>
+    <string name="ai_local_state_ready">worker ready</string>
+    <string name="ai_local_state_idle">not connected</string>
+    <string name="ai_local_state_refresh">Refresh status</string>
 </resources>

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import io.github.hyperisland.compose.component.imageVector
 import io.github.hyperisland.R
 import io.github.hyperisland.compose.component.AppActionButton
+import io.github.hyperisland.compose.component.AppActionTextButton
 import io.github.hyperisland.compose.component.AppTextField
 import io.github.hyperisland.compose.component.AppCard
 import io.github.hyperisland.compose.component.AiCustomFieldsDialog
@@ -37,6 +39,7 @@ import io.github.hyperisland.compose.data.AiConfigSettings
 import io.github.hyperisland.compose.data.FlutterPrefsRepository
 import io.github.hyperisland.compose.service.AiConfigService
 import io.github.hyperisland.mimo.MiMoClient
+import io.github.hyperisland.mimo.MiMoState
 import io.github.hyperisland.mimo.MiMoProtocol
 import io.github.hyperisland.compose.service.TestNotificationService
 import kotlinx.coroutines.Dispatchers
@@ -85,8 +88,15 @@ internal fun AiConfigPage(
     var sendingNormal by remember { mutableStateOf(false) }
     var sendingAi by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<AiTestResult?>(null) }
+    var mimoState by remember { mutableStateOf<MiMoState?>(null) }
+    var stateRevision by remember { mutableStateOf(0) }
 
     val engineLocal = draft.engine == MiMoProtocol.ENGINE_LOCAL
+    LaunchedEffect(engineLocal, stateRevision) {
+        if (!engineLocal) return@LaunchedEffect
+        mimoState = withContext(Dispatchers.IO) { MiMoClient.state(context) }
+    }
+
     val engineLabel = stringResource(
         if (engineLocal) R.string.ai_engine_local else R.string.ai_engine_online,
     )
@@ -129,8 +139,8 @@ internal fun AiConfigPage(
             scope.launch {
                 testing = true
                 testResult = null
-                val text = withContext(Dispatchers.IO) {
-                    MiMoClient.generate(
+                val outcome = withContext(Dispatchers.IO) {
+                    MiMoClient.request(
                         context = context,
                         prompt = testSample,
                         maxTokens = draft.maxTokens,
@@ -138,11 +148,12 @@ internal fun AiConfigPage(
                         timeoutMs = 20_000L,
                     )
                 }
-                testResult = if (text != null) {
-                    AiTestResult(true, text)
+                testResult = if (outcome.ok) {
+                    AiTestResult(true, outcome.text.orEmpty())
                 } else {
-                    AiTestResult(false, localUnavailable)
+                    AiTestResult(false, "$localUnavailable · ${outcome.error}")
                 }
+                mimoState = withContext(Dispatchers.IO) { MiMoClient.state(context) }
                 testing = false
             }
             return
@@ -170,8 +181,8 @@ internal fun AiConfigPage(
             scope.launch {
                 sendingAi = true
                 val content = notificationContent.trim().ifEmpty { defaultNotification }
-                val text = withContext(Dispatchers.IO) {
-                    MiMoClient.generate(
+                val outcome = withContext(Dispatchers.IO) {
+                    MiMoClient.request(
                         context = context,
                         prompt = content,
                         maxTokens = draft.maxTokens,
@@ -179,8 +190,9 @@ internal fun AiConfigPage(
                         timeoutMs = 20_000L,
                     )
                 }
-                if (text == null) {
-                    snackbarState.showSnackbar(localUnavailable)
+                val text = outcome.text
+                if (!outcome.ok || text.isNullOrBlank()) {
+                    snackbarState.showSnackbar("$localUnavailable · ${outcome.error}")
                 } else {
                     TestNotificationService.sendCustom(context, testNotificationTitle, text, true, true)
                     snackbarState.showSnackbar(aiNotificationSent)
@@ -272,11 +284,35 @@ internal fun AiConfigPage(
         if (engineLocal) {
             item {
                 AppCard(insideMargin = PaddingValues(16.dp)) {
-                    Text(
-                        text = stringResource(R.string.ai_local_hint),
-                        fontSize = MiuixTheme.textStyles.body2.fontSize,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.ai_local_hint),
+                            fontSize = MiuixTheme.textStyles.body2.fontSize,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.ai_local_state,
+                                if (mimoState?.ready == true) {
+                                    stringResource(R.string.ai_local_state_ready)
+                                } else {
+                                    stringResource(R.string.ai_local_state_idle)
+                                },
+                                mimoState?.detail ?: "-",
+                            ),
+                            fontSize = MiuixTheme.textStyles.body2.fontSize,
+                            color = if (mimoState?.ready == true) {
+                                MiuixTheme.colorScheme.primary
+                            } else {
+                                MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            },
+                        )
+                        AppActionTextButton(
+                            text = stringResource(R.string.ai_local_state_refresh),
+                            onClick = { stateRevision++ },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         }

@@ -27,7 +27,11 @@ internal object MiMoBroker {
     private const val ATTACH_WAIT_MS = 5_000L
 
     private val handler = Handler(Looper.getMainLooper()) { message ->
-        dispatchResult(message)
+        when (message.what) {
+            MiMoProtocol.MSG_RESULT -> dispatchResult(message)
+            MiMoProtocol.MSG_STATE -> workerStage = message.data?.getString(MiMoProtocol.KEY_STAGE)
+            else -> Log.w(TAG, "unknown message ${message.what}")
+        }
         true
     }
     private val replyMessenger = Messenger(handler)
@@ -35,6 +39,13 @@ internal object MiMoBroker {
 
     @Volatile
     private var worker: Messenger? = null
+
+    /** worker 自报的阶段：installed / llmkit / ready / error:...；null 表示从未注册。 */
+    @Volatile
+    private var workerStage: String? = null
+
+    @Volatile
+    private var bindFailure: String? = null
 
     @Volatile
     private var context: Context? = null
@@ -67,8 +78,16 @@ internal object MiMoBroker {
     }
 
     fun state(): Bundle = Bundle().apply {
-        putBoolean(MiMoProtocol.KEY_READY, worker?.binder?.isBinderAlive == true)
-        putString(MiMoProtocol.KEY_DETAIL, if (worker == null) "worker-not-attached" else "attached")
+        val alive = worker?.binder?.isBinderAlive == true
+        putBoolean(MiMoProtocol.KEY_READY, alive)
+        putString(
+            MiMoProtocol.KEY_DETAIL,
+            when {
+                alive -> workerStage ?: "attached"
+                bindFailure != null -> "bind-failed:${bindFailure}"
+                else -> "worker-not-attached"
+            },
+        )
     }
 
     fun generate(extras: Bundle?): Bundle {
@@ -82,7 +101,9 @@ internal object MiMoBroker {
         )
 
         val target = awaitWorker(timeout)
-            ?: return failure("worker-unavailable")
+            ?: return failure(
+                if (bindFailure != null) "bind-failed:${bindFailure}" else "worker-not-attached",
+            )
 
         val id = "mimo-" + counter.incrementAndGet()
         val slot = Pending()
@@ -137,7 +158,10 @@ internal object MiMoBroker {
             override fun onServiceDisconnected(name: ComponentName?) = Unit
         }
         runCatching { ctx.bindService(intent, connection, Context.BIND_AUTO_CREATE) }
-            .onFailure { Log.w(TAG, "bind aiservice failed: ${it.javaClass.simpleName}") }
+            .onFailure {
+                bindFailure = it.javaClass.simpleName
+                Log.w(TAG, "bind aiservice failed: ${it.javaClass.simpleName}")
+            }
     }
 
     fun dispatchResult(message: Message) {
