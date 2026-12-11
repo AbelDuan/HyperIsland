@@ -1,0 +1,117 @@
+# 维护本 fork（上游更新 / 重新出包 / 排障）
+
+本 fork = 上游 `1812z/HyperIsland` + 端侧 MiMo 引擎（玄戒 O3）。
+所有改动集中在一个包 `io.github.hyperisland.mimo` 和四处接线，上游更新时按下面流程走即可。
+
+## 1. 同步上游
+
+```bash
+git remote add upstream https://github.com/1812z/HyperIsland   # 只需一次
+git fetch upstream && git merge upstream/main
+```
+
+或在 GitHub 网页点 **Sync fork**。
+
+### 会冲突的地方（都很小）
+
+| 文件 | 冲突原因 | 处理 |
+|---|---|---|
+| `android/gradle.properties` | `appVersionName` 多了 `-mimo.N`、`appVersionCode` +N | 保留上游的新数值，再追加 `-mimo.N`（N 自己递增），code 再 +N |
+| `android/app/src/main/resources/META-INF/xposed/scope.list` | 我们追加了 `com.xiaomi.aiservice` | 保留上游全部条目 + 保证 `com.xiaomi.aiservice` 在末尾 |
+| `android/app/src/main/kotlin/.../mimo/*` | 上游没有，我们是新增 | 理论上不冲突 |
+| `compose/data/ConfigSectionRegistry.kt`、`data/RemotePrefsRouting.kt` | 各多一行 `pref_ai_engine` | 保留我们的那一行 |
+| `AiConfigPage.kt` / `AiConfigDialogs.kt` / 模板 `AINotificationIslandNotification.kt` | 我们的引擎分支插在原有代码里 | 冲突时以「上游结构 + 我们的分支」手工合并 |
+
+### 合并后必须核对
+
+1. `scope.list` 里仍有 `com.xiaomi.aiservice`（丢了 worker 就不会加载）。
+2. `HyperIslandModule.onPackageLoaded` 里仍有
+   `MiMoProtocol.AI_SERVICE_PACKAGE -> MiMoWorker.install(param.defaultClassLoader)`。
+3. `AiConfigSettings` 仍有 `engine` 字段，`pref_ai_engine` 仍在 `CORE_PREF_KEYS` 与 AI 分区 `exactKeys` 里。
+4. 上游改了 AI 摘要的调用链（`fetchAiText` / `callAiApi`）时，把
+   `if (config.engine == MiMoProtocol.ENGINE_LOCAL) return callLocalMiMo(...)` 重新挂到新的入口上。
+
+## 2. 出包
+
+```bash
+export KEYSTORE_PATH=/root/.dsh/keystore/hyperisland-release.jks
+export KEYSTORE_PASSWORD='<见本机 ~/.dsh/ACCOUNT.md>'
+export KEY_ALIAS=hyperisland
+export KEY_PASSWORD='<同上>'
+BUMP=1 OUT_DIR=/sdcard/Download/DSH-Go/builds/HyperIsland ./scripts/build-fork.sh
+```
+
+脚本会：递增版本号 → Gradle `assembleReleaseFast` → `apksigner verify --print-certs`
+（出现 `Android Debug` 直接判失败）→ 打印产物与 sha256。
+
+签名约定与指纹见 [SIGNING.md](SIGNING.md)：**必须是同一把密钥**，否则无法覆盖安装。
+
+## 3. 安装与验证
+
+1. 安装（同签名直接覆盖）：
+   `pm install -r <apk>`，或用文件管理器点安装。
+2. LSPosed 作用域必须含：`系统界面`、`设置`、**`小米 AI 服务（com.xiaomi.aiservice）`**、`HyperIsland 自身`。
+   作用域或模块 APK 变过之后要重启；普通软重启不动 lspd，得用 KSU 里「月虹」的过检测软重启。
+3. 模块 → AI 摘要 → 推理引擎 → 端侧 MiMo → **测试连接**。
+
+### 期望日志（logcat）
+
+```
+HyperIsland[MiMoWorker]: worker installed in AIService process
+HyperIsland[MiMoWorker]: skip: process=com.xiaomi.aiservice:bert     ← 多进程保护
+HyperIsland[MiMoBroker]: worker attached
+HyperIsland[MiMoWorker]: attached to broker
+HyperIsland[MiMoWorker]: LLMKit reflected                            ← 第一次真实请求
+HyperIsland[MiMoWorker]: model ready (cold|warm)
+HyperIsland[MiMoWorker]: Chat terminal … chars>0
+```
+
+## 4. 出问题先分层定位
+
+| 症状 | 层 | 处理 |
+|---|---|---|
+| logcat 完全没有 `HyperIsland` 日志 | Xposed 没加载 | LSPosed 里把模块关→开；核对 `pm path` 与 `modules_config.db.apk_path`；无效则卸载重装（lspd 会静默跳过路径失效的模块） |
+| 面板 `未连接 · worker-not-attached` | 会话层 | aiservice 进程没起来或 worker 没注册；broker 会 bind 一次拉起，等 5 s |
+| `未连接 · bind-failed:…` | 权限/进程 | 检查 APK 是否声明了 `com.xiaomi.aiservice.permission.AI_ABILITY` |
+| `error:init-failed:status=7,code=…` | 系统 SDK | aiservice 升级后类名/签名变了，看第 5 节 |
+| `error:ClassNotFoundException / NoSuchMethod` | 系统 SDK | 同上，重新反编译 aiservice 核对 |
+| `timeout` | 会话层 | worker 收到任务但没回；检查 `MSG_JOB` 分发与 reply 通道（本 fork 历史上踩过） |
+
+## 5. aiservice 升级后的核对方式（当前基线 4.2.17）
+
+需要的反射点（全部在 `MiMoWorker` 里）：
+
+```
+com.xiaomi.taiyi.sdk.base.data.AIHost(String,String,String)
+com.xiaomi.taiyi.sdk.llm.data.TaskProtocol#setSwitch/setRetry/setAppMode/setPriority/setSync
+                                        #setDuration/setFrequency/setVolume/setMaxRetryNum
+                                        #setRetryInterval/setTimeout/setLevel/setMethod
+com.xiaomi.taiyi.sdk.llm.data.LLMSettings(AIHost,TaskProtocol,Integer,String)
+com.xiaomi.taiyi.sdk.llm.api.LLMKit(Context)#build/init/postChat/cancel
+com.xiaomi.taiyi.sdk.llm.data.ChatRequest(String,List,List,double,Integer,boolean,boolean)
+com.xiaomi.taiyi.sdk.llm.data.ChatRequest$Message(String,String)
+com.xiaomi.taiyi.sdk.llm.api.TaskCallback#onChange(TaskResponse)
+TaskResponse#getStatus/getCode/isComplete/isOK/getResponse
+  └ getResponse().getBody().getString("ans","") / getInt("status","code") / getSpecCode()
+com.xiaomi.taiyi.sdk.llm.data.LLMTask#setCallback$llm_release
+```
+
+核对方法：
+
+```bash
+pm path com.xiaomi.aiservice            # 拿 base.apk
+adb pull <base.apk>                     # 或 root 直接 cp
+jadx --no-res -d out base.apk           # 反编译
+grep -r "class LLMKit" out/sources/com/xiaomi/taiyi/sdk/llm/api/
+strings -a classes.dex | grep mimo_lora_offline_xiaoai   # API 名是否还在
+```
+
+模型文件位置（确认端侧模型仍在）：
+`/data/user_de/0/com.xiaomi.aiservice/taiyi/model/model_mimo_lora_offline_xiaoai_o3/`
+
+## 6. 已知限制
+
+- 端侧 MiMo 是 ~2B 级离线 LoRA：短中文摘要稳，长文/复杂指令一般。
+- 单实例、串行；冷启动首次请求要等模型加载（本地引擎超时下限 8 s）。
+- provider `io.github.hyperisland.mimo` 必须 `exported=true`（SystemUI 是独立 uid），只回模型输出。
+- 反射依赖 aiservice 内部实现，属“跟随版本”的能力，不保证跨大版本。

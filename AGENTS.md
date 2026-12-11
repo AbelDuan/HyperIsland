@@ -104,3 +104,15 @@ App 内的更新日志与捐赠名单**不是网页套壳**：文档站在构建
 - 常规开发和修复默认无需同步修改 `docs/` 下的内容。用户要求更新文档时，修改对应文件。
 - `小米超级岛通知模板库_AI版.md` 是通知模板设计参考
 - 更新本文档时直接修改对应小节，保持精简
+
+## 端侧 MiMo（本 fork 新增，玄戒设备）
+
+- 代码在 `android/app/src/main/kotlin/io/github/hyperisland/mimo/`：`MiMoWorker`（注入
+  `com.xiaomi.aiservice` 反射系统 `LLMKit`）、`MiMoBroker`/`MiMoBrokerProvider`（App 进程排队与回传）、
+  `MiMoClient`（SystemUI 侧入口）、`MiMoProtocol`（三端共用常量）。
+- `META-INF/xposed/scope.list` 必须包含 `com.xiaomi.aiservice`；`HyperIslandModule.onPackageLoaded`
+  按包名分发到 `MiMoWorker.install`。
+- 引擎选择键 `pref_ai_engine`（`online` / `local`），要同时在 `RemotePrefsRouting.CORE_PREF_KEYS`、
+  AI 分区 `exactKeys` 和 `AiConfigSettings` 里维护。
+- 设计说明见 `MIMO_LOCAL_ENGINE.md`，上游同步与排障流程见 `MAINTAINING-FORK.md`，
+  签名与版本号约定见 `SIGNING.md`，本地出包用 `scripts/build-fork.sh`。
