@@ -75,6 +75,8 @@ import io.github.hyperisland.xposed.hook.SystemUI.extensions.UnlockAllFocusHook
 import io.github.hyperisland.xposed.hook.UnlockFocusAuthHook
 import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
 import io.github.libxposed.api.XposedModule
+import io.github.hyperisland.mimo.MiMoProtocol
+import io.github.hyperisland.mimo.MiMoWorker
 import io.github.hyperisland.xposed.utils.HookUtils
 import io.github.hyperisland.xposed.diagnostics.IslandPerformanceMonitor
 
@@ -223,6 +225,10 @@ class HyperIslandModule : XposedModule() {
             // 开关判断放在 Hook 内部：init 本身只注册配置监听，未开启时不注入任何 Hook。
             "com.miui.screenshot" ->
                 ScreenshotSignalHook.init(this, param)
+
+            // 端侧模型：只有 AI 服务进程内才能调用系统 LLMKit，这里装 worker 负责真正推理。
+            MiMoProtocol.AI_SERVICE_PACKAGE ->
+                MiMoWorker.install(param.defaultClassLoader)
 
             "com.miui.securitycenter" -> {
                 val enabled = ConfigManager.getBoolean("pref_clipboard_toast_conversion", false)

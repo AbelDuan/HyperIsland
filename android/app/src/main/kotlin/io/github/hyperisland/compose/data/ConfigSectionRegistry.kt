@@ -236,6 +236,7 @@ internal val ConfigSectionGroups: List<ConfigSection> = listOf(
         // AI 通知：显式排除 pref_ai_api_key，避免泄露密钥。
         exactKeys = listOf(
             "pref_ai_enabled",
+            "pref_ai_engine",
             "pref_ai_prompt",
             "pref_ai_prompt_in_user",
             "pref_ai_custom_fields",

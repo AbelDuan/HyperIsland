@@ -1,5 +1,7 @@
 package io.github.hyperisland.compose.data
 
+import io.github.hyperisland.mimo.MiMoProtocol
+
 import io.github.hyperisland.data.ConfigStorageSchema
 import android.content.Context
 import android.content.SharedPreferences
@@ -84,6 +86,8 @@ internal data class ToastAppSettings(
 
 internal data class AiConfigSettings(
     val enabled: Boolean = false,
+    /** online = 在线 OpenAI 兼容接口；local = 玄戒端侧 MiMo。 */
+    val engine: String = MiMoProtocol.ENGINE_ONLINE,
     val url: String = "",
     val apiKey: String = "",
     val model: String = "",
@@ -608,6 +612,7 @@ class FlutterPrefsRepository(context: Context) {
 
     internal fun aiConfigSettings(): AiConfigSettings = AiConfigSettings(
         enabled = getBoolean("pref_ai_enabled", false),
+        engine = getString("pref_ai_engine").takeIf { it.isNotBlank() } ?: MiMoProtocol.ENGINE_ONLINE,
         url = getString("pref_ai_url"),
         apiKey = getString("pref_ai_api_key"),
         model = getString("pref_ai_model"),
@@ -622,6 +627,7 @@ class FlutterPrefsRepository(context: Context) {
 
     internal fun setAiConfigSettings(value: AiConfigSettings) {
         putBoolean("pref_ai_enabled", value.enabled)
+        putString("pref_ai_engine", value.engine)
         putString("pref_ai_url", value.url.trim())
         putString("pref_ai_api_key", value.apiKey.trim())
         putString("pref_ai_model", value.model.trim())

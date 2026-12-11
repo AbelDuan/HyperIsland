@@ -28,6 +28,7 @@ import io.github.hyperisland.compose.component.AppActionButton
 import io.github.hyperisland.compose.component.AppTextField
 import io.github.hyperisland.compose.component.AppCard
 import io.github.hyperisland.compose.component.AiCustomFieldsDialog
+import io.github.hyperisland.compose.component.AiEnginePickerDialog
 import io.github.hyperisland.compose.component.AiModelPickerDialog
 import io.github.hyperisland.compose.component.DetailPage
 import io.github.hyperisland.compose.component.PreferenceSlider
@@ -35,6 +36,8 @@ import io.github.hyperisland.compose.component.SectionTitle
 import io.github.hyperisland.compose.data.AiConfigSettings
 import io.github.hyperisland.compose.data.FlutterPrefsRepository
 import io.github.hyperisland.compose.service.AiConfigService
+import io.github.hyperisland.mimo.MiMoClient
+import io.github.hyperisland.mimo.MiMoProtocol
 import io.github.hyperisland.compose.service.TestNotificationService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -76,13 +79,19 @@ internal fun AiConfigPage(
     }
     var keyObscured by remember { mutableStateOf(true) }
     var showModels by remember { mutableStateOf(false) }
+    var showEngine by remember { mutableStateOf(false) }
     var showCustomFields by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var sendingNormal by remember { mutableStateOf(false) }
     var sendingAi by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<AiTestResult?>(null) }
 
+    val engineLocal = draft.engine == MiMoProtocol.ENGINE_LOCAL
+    val engineLabel = stringResource(
+        if (engineLocal) R.string.ai_engine_local else R.string.ai_engine_online,
+    )
     val urlEmpty = stringResource(R.string.ai_url_empty)
+    val localUnavailable = stringResource(R.string.ai_local_unavailable)
     val savedMessage = stringResource(R.string.ai_saved)
     val notificationSent = stringResource(R.string.ai_notification_sent)
     val aiNotificationSent = stringResource(R.string.ai_ai_notification_sent)
@@ -116,6 +125,28 @@ internal fun AiConfigPage(
     }
 
     fun testConnection() {
+        if (draft.engine == MiMoProtocol.ENGINE_LOCAL) {
+            scope.launch {
+                testing = true
+                testResult = null
+                val text = withContext(Dispatchers.IO) {
+                    MiMoClient.generate(
+                        context = context,
+                        prompt = testSample,
+                        maxTokens = draft.maxTokens,
+                        temperature = draft.temperature,
+                        timeoutMs = 20_000L,
+                    )
+                }
+                testResult = if (text != null) {
+                    AiTestResult(true, text)
+                } else {
+                    AiTestResult(false, localUnavailable)
+                }
+                testing = false
+            }
+            return
+        }
         if (draft.url.isBlank()) {
             testResult = AiTestResult(false, urlEmpty)
             return
@@ -135,6 +166,29 @@ internal fun AiConfigPage(
     }
 
     fun sendNotification(useAi: Boolean) {
+        if (useAi && draft.engine == MiMoProtocol.ENGINE_LOCAL) {
+            scope.launch {
+                sendingAi = true
+                val content = notificationContent.trim().ifEmpty { defaultNotification }
+                val text = withContext(Dispatchers.IO) {
+                    MiMoClient.generate(
+                        context = context,
+                        prompt = content,
+                        maxTokens = draft.maxTokens,
+                        temperature = draft.temperature,
+                        timeoutMs = 20_000L,
+                    )
+                }
+                if (text == null) {
+                    snackbarState.showSnackbar(localUnavailable)
+                } else {
+                    TestNotificationService.sendCustom(context, testNotificationTitle, text, true, true)
+                    snackbarState.showSnackbar(aiNotificationSent)
+                }
+                sendingAi = false
+            }
+            return
+        }
         if (useAi && draft.url.isBlank()) {
             scope.launch { snackbarState.showSnackbar(urlEmpty) }
             return
@@ -206,9 +260,28 @@ internal fun AiConfigPage(
                     summary = stringResource(R.string.ai_enabled_summary),
                     insideMargin = ITEM_MARGIN,
                 )
+                ArrowPreference(
+                    title = stringResource(R.string.ai_engine),
+                    summary = engineLabel,
+                    insideMargin = ITEM_MARGIN,
+                    onClick = { showEngine = true },
+                )
             }
         }
 
+        if (engineLocal) {
+            item {
+                AppCard(insideMargin = PaddingValues(16.dp)) {
+                    Text(
+                        text = stringResource(R.string.ai_local_hint),
+                        fontSize = MiuixTheme.textStyles.body2.fontSize,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            }
+        }
+
+        if (!engineLocal) {
         item {
             AppCard(
                 modifier = Modifier.fillMaxWidth(),
@@ -226,14 +299,20 @@ internal fun AiConfigPage(
                 )
             }
         }
+        }
 
         item {
-            SectionTitle(stringResource(R.string.ai_api_section))
+            SectionTitle(
+                stringResource(
+                    if (engineLocal) R.string.ai_prompt_section else R.string.ai_api_section,
+                ),
+            )
             AppCard {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    if (!engineLocal) {
                     AppTextField(
                         value = draft.url,
                         onValueChange = { draft = draft.copy(url = it) },
@@ -285,6 +364,7 @@ internal fun AiConfigPage(
                             }
                         },
                     )
+                    }
                     AppTextField(
                         value = draft.prompt,
                         onValueChange = { draft = draft.copy(prompt = it) },
@@ -507,6 +587,15 @@ internal fun AiConfigPage(
         }
     }
 
+    AiEnginePickerDialog(
+        show = showEngine,
+        current = draft.engine,
+        onDismiss = { showEngine = false },
+        onSelected = { engine ->
+            persistImmediate { it.copy(engine = engine) }
+            showEngine = false
+        },
+    )
     AiModelPickerDialog(
         show = showModels,
         chatUrl = draft.url,

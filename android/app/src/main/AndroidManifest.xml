@@ -20,6 +20,11 @@
 
     <!-- 下载管理权限 -->
     <uses-permission android:name="android.permission.DOWNLOAD_WITHOUT_NOTIFICATION"/>
+    <!--
+        端侧模型：把 com.xiaomi.aiservice 的 LLMManagerService 绑定一次以拉起 AI 服务进程，
+        让注入的 worker 有机会注册到 MiMoBrokerProvider。该权限在系统中声明为 normal，声明即授予。
+    -->
+    <uses-permission android:name="com.xiaomi.aiservice.permission.AI_ABILITY"/>
     <uses-permission android:name="android.permission.ACCESS_DOWNLOAD_MANAGER"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
@@ -100,5 +105,15 @@
                 <action android:name="io.github.hyperisland.action.SCREEN_RECORDER_CONTROL" />
             </intent-filter>
         </service>
+        <!--
+            端侧模型桥：SystemUI 通过 content://io.github.hyperisland.mimo 调用，
+            再转发给注入在 com.xiaomi.aiservice 进程里的 worker。
+            SystemUI 是独立 uid，provider 必须 exported 才能被调用。
+        -->
+        <provider
+            android:name=".mimo.MiMoBrokerProvider"
+            android:authorities="io.github.hyperisland.mimo"
+            android:exported="true"
+            android:enabled="true" />
     </application>
 </manifest>

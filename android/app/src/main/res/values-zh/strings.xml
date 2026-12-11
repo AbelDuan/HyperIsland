@@ -1501,4 +1501,14 @@
     <string name="island_panel_voltage">电压</string>
     <string name="island_panel_battery_level">电量</string>
     <string name="island_panel_temperature">温度</string>
+    <string name="ai_engine">推理引擎</string>
+    <string name="ai_engine_local">端侧 MiMo（玄戒）</string>
+    <string name="ai_engine_local_summary">调用小米 AI 服务的端侧模型，无需填写 URL、Key 与模型名</string>
+    <string name="ai_engine_local_summary_selected">当前使用 · 本机离线推理</string>
+    <string name="ai_engine_online">在线 API</string>
+    <string name="ai_engine_online_summary">OpenAI 兼容的 chat completions 接口</string>
+    <string name="ai_engine_online_summary_selected">当前使用 · 在线接口</string>
+    <string name="ai_local_hint">使用系统端侧 MiMo：请在 LSPosed 中给 HyperIsland 勾选「小米 AI 服务（com.xiaomi.aiservice）」作用域，并重启一次。</string>
+    <string name="ai_local_unavailable">端侧模型未就绪：请确认已勾选小米 AI 服务作用域并重启</string>
+    <string name="ai_prompt_section">提示词</string>
 </resources>

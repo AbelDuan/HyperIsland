@@ -1495,4 +1495,14 @@
     <string name="island_panel_voltage">Voltage</string>
     <string name="island_panel_battery_level">Battery level</string>
     <string name="island_panel_temperature">Temperature</string>
+    <string name="ai_engine">Inference Engine</string>
+    <string name="ai_engine_local">On-device MiMo (XRING)</string>
+    <string name="ai_engine_local_summary">Runs the Xiaomi AI Service local model; no URL, key or model name needed</string>
+    <string name="ai_engine_local_summary_selected">Selected · offline inference on this device</string>
+    <string name="ai_engine_online">Online API</string>
+    <string name="ai_engine_online_summary">OpenAI-compatible chat completions endpoint</string>
+    <string name="ai_engine_online_summary_selected">Selected · OpenAI-compatible endpoint</string>
+    <string name="ai_local_hint">Uses the system MiMo model through Xiaomi AI Service. Enable the HyperIsland scope for com.xiaomi.aiservice in LSPosed, then reboot once.</string>
+    <string name="ai_local_unavailable">On-device model not ready: check the Xiaomi AI Service scope and reboot</string>
+    <string name="ai_prompt_section">Prompt</string>
 </resources>

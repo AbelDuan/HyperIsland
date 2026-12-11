@@ -23,6 +23,8 @@ import io.github.hyperisland.xposed.template.core.customization.FocusCustomizati
 import io.github.hyperisland.xposed.template.core.models.NotifData
 import io.github.hyperisland.xposed.template.core.models.IslandViewModel
 import io.github.hyperisland.xposed.utils.toRounded
+import io.github.hyperisland.mimo.MiMoClient
+import io.github.hyperisland.mimo.MiMoProtocol
 import io.github.hyperisland.xposed.hook.FocusNotifStatusBarIconHook
 import io.github.hyperisland.xposed.renderer.RendererContext
 import io.github.hyperisland.xposed.renderer.resolveRenderer
@@ -61,8 +63,9 @@ object AINotificationIslandNotification : IslandTemplate {
         val aiConfig = loadAiConfig(context)
         val contentLength = data.title.length + data.subtitle.length
         val shouldTrigger = aiConfig.triggerCharCount == 0 || contentLength >= aiConfig.triggerCharCount
-        val aiText = if (aiConfig.enabled && aiConfig.url.isNotEmpty() && shouldTrigger) {
-            fetchAiText(aiConfig, data)
+        val backendReady = aiConfig.engine == MiMoProtocol.ENGINE_LOCAL || aiConfig.url.isNotEmpty()
+        val aiText = if (aiConfig.enabled && backendReady && shouldTrigger) {
+            fetchAiText(context, aiConfig, data)
         } else null
 
         val leftText  = aiText?.left  ?: data.title
@@ -93,6 +96,7 @@ object AINotificationIslandNotification : IslandTemplate {
 
     private data class AiConfig(
         val enabled: Boolean,
+        val engine: String,
         val url: String,
         val apiKey: String,
         val model: String,
@@ -109,6 +113,7 @@ object AINotificationIslandNotification : IslandTemplate {
 
     private fun loadAiConfig(context: Context): AiConfig = AiConfig(
         enabled = ConfigManager.getBoolean("pref_ai_enabled", false),
+        engine  = ConfigManager.getString("pref_ai_engine").ifBlank { MiMoProtocol.ENGINE_ONLINE },
         url     = ConfigManager.getString("pref_ai_url"),
         apiKey  = ConfigManager.getString("pref_ai_api_key"),
         model   = ConfigManager.getString("pref_ai_model"),
@@ -138,12 +143,17 @@ object AINotificationIslandNotification : IslandTemplate {
 
     // ── AI 调用（带超时） ──────────────────────────────────────────────────────
 
-    private fun fetchAiText(config: AiConfig, data: NotifData): AiIslandText? {
+    private fun fetchAiText(context: Context, config: AiConfig, data: NotifData): AiIslandText? {
+        val timeoutSeconds = if (config.engine == MiMoProtocol.ENGINE_LOCAL) {
+            config.timeout.coerceAtLeast(8)
+        } else {
+            config.timeout
+        }
         val future: Future<AiIslandText?> = executor.submit<AiIslandText?> {
-            callAiApi(config, data)
+            callAiApi(context, config, data)
         }
         return try {
-            future.get(config.timeout.toLong(), TimeUnit.SECONDS)
+            future.get(timeoutSeconds.toLong(), TimeUnit.SECONDS)
         } catch (_: TimeoutException) {
             future.cancel(true)
             logWarn("$TAG: AI request timed out, falling back")
@@ -154,7 +164,10 @@ object AINotificationIslandNotification : IslandTemplate {
         }
     }
 
-    private fun callAiApi(config: AiConfig, data: NotifData): AiIslandText? {
+    private fun callAiApi(context: Context, config: AiConfig, data: NotifData): AiIslandText? {
+        if (config.engine == MiMoProtocol.ENGINE_LOCAL) {
+            return callLocalMiMo(context, config, data)
+        }
         val model = config.model.ifEmpty { "gpt-4o-mini" }
         val firstParam = tokenParamFor(config.url, model)
         var response = postAiRequest(config, buildRequestBody(config, data, firstParam))
@@ -173,6 +186,50 @@ object AINotificationIslandNotification : IslandTemplate {
             return null
         }
         return parseAiResponse(responseBody)
+    }
+
+    /**
+     * 玄戒端侧 MiMo：单轮 user 消息（离线模型不吃 system 角色），由模块 App 的 provider 转发给
+     * 注入在 com.xiaomi.aiservice 进程里的 worker。失败返回 null，上层回退默认文本。
+     */
+    private fun callLocalMiMo(context: Context, config: AiConfig, data: NotifData): AiIslandText? {
+        val defaultPrompt = "根据通知信息，提取关键信息，左右分别不超过6汉字12字符"
+        val userPrompt = config.prompt.trim().ifEmpty { defaultPrompt }
+        val prompt = buildString {
+            append("【系统规则】\n").append(userPrompt).append('\n')
+            append("仅返回如下 JSON，不得包含其他文字或代码块：\n")
+            append("{\"left\":\"左侧文本（谁发的）\",\"right\":\"右侧文本（总结）\"}\n")
+            append("【通知】\n")
+            append("应用包名：").append(data.pkg).append('\n')
+            append("标题：").append(data.title).append('\n')
+            if (data.subtitle.isNotEmpty()) append("正文：").append(data.subtitle)
+        }
+        val text = MiMoClient.generate(
+            context = context,
+            prompt = prompt,
+            maxTokens = config.maxTokens.coerceIn(32, 160),
+            temperature = config.temperature.toDouble(),
+            timeoutMs = config.timeout.coerceAtLeast(8) * 1000L,
+        ) ?: run {
+            logWarn("$TAG: local MiMo unavailable, falling back")
+            return null
+        }
+        return parseIslandJson(text)
+    }
+
+    private fun parseIslandJson(raw: String): AiIslandText? = try {
+        val json = raw
+            .replaceFirst(Regex("^```json\\s*"), "")
+            .replaceFirst(Regex("^```\\s*"), "")
+            .replaceFirst(Regex("\\s*```$"), "")
+            .trim()
+        val result = JSONObject(json.substring(json.indexOf('{'), json.lastIndexOf('}') + 1))
+        val left = result.optString("left").trim()
+        val right = result.optString("right").trim()
+        if (left.isEmpty() || right.isEmpty()) null else AiIslandText(left, right)
+    } catch (e: Exception) {
+        logWarn("$TAG: local MiMo output is not JSON: ${e.message}")
+        null
     }
 
     private fun postAiRequest(config: AiConfig, requestBody: String): Pair<Int, String> {

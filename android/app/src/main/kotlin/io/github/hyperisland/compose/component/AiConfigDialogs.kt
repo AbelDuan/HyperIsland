@@ -20,6 +20,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.hyperisland.R
 import io.github.hyperisland.compose.service.AiConfigService
+import io.github.hyperisland.mimo.MiMoProtocol
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -281,3 +282,53 @@ private fun jsonValueToString(value: Any?): String = when (value) {
 
 private data class AiCustomField(val key: String, val value: String)
 private const val DEFAULT_CUSTOM_FIELDS = "{\"enable_thinking\":false}"
+
+@Composable
+internal fun AiEnginePickerDialog(
+    show: Boolean,
+    current: String,
+    onDismiss: () -> Unit,
+    onSelected: (String) -> Unit,
+) {
+    AppDialog(
+        show = show,
+        title = stringResource(R.string.ai_engine),
+        onDismissRequest = onDismiss,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            AppCard {
+                Column {
+                    BasicComponent(
+                        title = stringResource(R.string.ai_engine_local),
+                        summary = stringResource(
+                            if (current == MiMoProtocol.ENGINE_LOCAL) {
+                                R.string.ai_engine_local_summary_selected
+                            } else {
+                                R.string.ai_engine_local_summary
+                            },
+                        ),
+                        insideMargin = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                        onClick = { onSelected(MiMoProtocol.ENGINE_LOCAL) },
+                    )
+                    BasicComponent(
+                        title = stringResource(R.string.ai_engine_online),
+                        summary = stringResource(
+                            if (current == MiMoProtocol.ENGINE_ONLINE) {
+                                R.string.ai_engine_online_summary_selected
+                            } else {
+                                R.string.ai_engine_online_summary
+                            },
+                        ),
+                        insideMargin = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                        onClick = { onSelected(MiMoProtocol.ENGINE_ONLINE) },
+                    )
+                }
+            }
+            AppActionTextButton(
+                text = stringResource(R.string.close),
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
