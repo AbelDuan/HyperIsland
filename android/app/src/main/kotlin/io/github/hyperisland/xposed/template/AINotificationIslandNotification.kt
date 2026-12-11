@@ -22,6 +22,7 @@ import io.github.hyperisland.xposed.template.core.contracts.TemplatePlaceholder
 import io.github.hyperisland.xposed.template.core.customization.FocusCustomizationEngine
 import io.github.hyperisland.xposed.template.core.models.NotifData
 import io.github.hyperisland.xposed.template.core.models.IslandViewModel
+import io.github.hyperisland.xposed.utils.appLabel
 import io.github.hyperisland.xposed.utils.toRounded
 import io.github.hyperisland.mimo.MiMoClient
 import io.github.hyperisland.mimo.MiMoProtocol
@@ -69,7 +70,8 @@ object AINotificationIslandNotification : IslandTemplate {
         } else null
 
         val leftText  = aiText?.left  ?: data.title
-        val rightText = aiText?.right ?: data.subtitle.ifEmpty { data.title }
+        val rightText = aiText?.right
+            ?: data.subtitle.ifEmpty { data.title }.ifBlank { appLabel(context, data.pkg) }
 
         log { if (aiText != null) "$TAG: AI text — left=$leftText | right=$rightText"
             else "$TAG: fallback text — left=$leftText | right=$rightText" }

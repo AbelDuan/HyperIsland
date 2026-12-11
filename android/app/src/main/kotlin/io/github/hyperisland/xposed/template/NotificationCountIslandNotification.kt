@@ -14,6 +14,7 @@ import io.github.hyperisland.xposed.template.core.models.NotifData
 import io.github.hyperisland.xposed.template.core.customization.FocusCustomizationEngine
 import io.github.hyperisland.xposed.renderer.RendererContext
 import io.github.hyperisland.xposed.renderer.resolveRenderer
+import io.github.hyperisland.xposed.utils.appLabel
 import io.github.hyperisland.xposed.utils.toRounded
 import io.github.hyperisland.xposed.log
 import io.github.hyperisland.xposed.logError
@@ -89,7 +90,7 @@ object NotificationCountIslandNotification : IslandTemplate {
         val baseVm = IslandViewModel(
             templateId        = TEMPLATE_ID,
             leftTitle         = data.title,
-            rightTitle        = data.subtitle.ifEmpty { data.title },
+            rightTitle        = data.subtitle.ifEmpty { data.title }.ifBlank { appLabel(context, data.pkg) },
             focusTitle        = data.title,
             focusContent      = data.subtitle.ifEmpty { data.title },
             islandIcon        = islandIcon,

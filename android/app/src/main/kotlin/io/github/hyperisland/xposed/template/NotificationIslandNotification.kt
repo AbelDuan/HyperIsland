@@ -12,6 +12,7 @@ import io.github.hyperisland.xposed.template.core.contracts.IslandTemplate
 import io.github.hyperisland.xposed.template.core.customization.FocusCustomizationEngine
 import io.github.hyperisland.xposed.template.core.models.NotifData
 import io.github.hyperisland.xposed.template.core.models.IslandViewModel
+import io.github.hyperisland.xposed.utils.appLabel
 import io.github.hyperisland.xposed.utils.toRounded
 import io.github.hyperisland.xposed.hook.FocusNotifStatusBarIconHook
 import io.github.hyperisland.xposed.renderer.RendererContext
@@ -70,7 +71,7 @@ object NotificationIslandNotification : IslandTemplate {
                 data = data,
                 templateId = TEMPLATE_ID,
                 defaultLeft = data.title,
-                defaultRight = data.subtitle.ifEmpty { data.title },
+                defaultRight = data.subtitle.ifEmpty { data.title }.ifBlank { appLabel(context, data.pkg) },
             )
             val renderedExtras = Bundle()
             resolveRenderer(data.renderer).render(context, renderedExtras, process(context, data))
@@ -138,7 +139,7 @@ object NotificationIslandNotification : IslandTemplate {
         val baseVm = IslandViewModel(
             templateId        = TEMPLATE_ID,
             leftTitle         = data.title,
-            rightTitle        = data.subtitle.ifEmpty { data.title },
+            rightTitle        = data.subtitle.ifEmpty { data.title }.ifBlank { appLabel(context, data.pkg) },
             focusTitle        = data.title,
             focusContent      = data.subtitle.ifEmpty { data.title },
             islandIcon        = islandIcon,

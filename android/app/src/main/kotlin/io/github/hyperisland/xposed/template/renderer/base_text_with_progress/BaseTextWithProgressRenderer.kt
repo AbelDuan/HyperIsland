@@ -104,17 +104,21 @@ object BaseTextWithProgressRenderer : IslandRenderer {
                         ),
                     )
                 }
-                builder.setBigIslandInfo(
-                    left = leftSide,
-                    right = ImageTextInfoRight(
-                        type = 2,
-                        textInfo = TextInfo(
-                            title = vm.rightTitle,
-                            narrowFont = vm.showRightNarrowFont,
-                            showHighlightColor = vm.showRightHighlightColor,
+                if (vm.rightTitle.isBlank()) {
+                    builder.setBigIslandInfo(left = leftSide)
+                } else {
+                    builder.setBigIslandInfo(
+                        left = leftSide,
+                        right = ImageTextInfoRight(
+                            type = 2,
+                            textInfo = TextInfo(
+                                title = vm.rightTitle,
+                                narrowFont = vm.showRightNarrowFont,
+                                showHighlightColor = vm.showRightHighlightColor,
+                            ),
                         ),
-                    ),
-                )
+                    )
+                }
             }
 
             val resourceBundle = builder.buildResourceBundle()

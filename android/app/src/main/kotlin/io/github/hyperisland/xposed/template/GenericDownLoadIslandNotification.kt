@@ -9,6 +9,7 @@ import io.github.hyperisland.xposed.template.core.contracts.TemplatePlaceholder
 import io.github.hyperisland.xposed.template.core.customization.FocusCustomizationEngine
 import io.github.hyperisland.xposed.template.core.models.NotifData
 import io.github.hyperisland.xposed.template.core.models.IslandViewModel
+import io.github.hyperisland.xposed.utils.appLabel
 import io.github.hyperisland.xposed.utils.toRounded
 import io.github.hyperisland.xposed.utils.moduleContext
 import io.github.hyperisland.xposed.logError
@@ -143,7 +144,8 @@ object GenericDownloadIslandNotification : IslandTemplate {
         val baseVm = IslandViewModel(
             templateId        = TEMPLATE_ID,
             leftTitle         = stateLabel,
-            rightTitle        = pickContent(data.title, data.subtitle),
+            rightTitle        = pickContent(data.title, data.subtitle)
+                .ifBlank { appLabel(context, data.pkg) },
             focusTitle        = data.title,
             focusContent      = data.subtitle.ifEmpty { data.title },
             islandIcon        = islandIcon,

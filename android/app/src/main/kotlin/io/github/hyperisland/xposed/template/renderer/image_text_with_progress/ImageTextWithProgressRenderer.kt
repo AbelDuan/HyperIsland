@@ -113,17 +113,22 @@ object ImageTextWithProgressRenderer : IslandRenderer {
                         ),
                     )
                 }
-                builder.setBigIslandInfo(
-                    left = leftSide,
-                    right = io.github.d4viddf.hyperisland_kit.models.ImageTextInfoRight(
-                        type = 2,
-                        textInfo = io.github.d4viddf.hyperisland_kit.models.TextInfo(
-                            title = vm.rightTitle,
-                            narrowFont = vm.showRightNarrowFont,
-                            showHighlightColor = vm.showRightHighlightColor,
+                if (vm.rightTitle.isBlank()) {
+                    // 同 ImageTextWithButtonsRenderer：空右栏会让整块内容偏向左侧
+                    builder.setBigIslandInfo(left = leftSide)
+                } else {
+                    builder.setBigIslandInfo(
+                        left = leftSide,
+                        right = io.github.d4viddf.hyperisland_kit.models.ImageTextInfoRight(
+                            type = 2,
+                            textInfo = io.github.d4viddf.hyperisland_kit.models.TextInfo(
+                                title = vm.rightTitle,
+                                narrowFont = vm.showRightNarrowFont,
+                                showHighlightColor = vm.showRightHighlightColor,
+                            ),
                         ),
-                    ),
-                )
+                    )
+                }
             }
 
             val resourceBundle = builder.buildResourceBundle()

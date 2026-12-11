@@ -109,6 +109,9 @@ object ImageTextWithButtonsRenderer : IslandRenderer {
                         left = leftSide,
                         progressText = progressTextInfoFor(vm),
                     )
+                    // 右栏没有可读文本时不要强行塞一个空组件：否则系统会保留右半区，
+                    // 看起来就是「图标和文字全挤在左边、右边空白」。
+                    vm.rightTitle.isBlank() -> builder.setBigIslandInfo(left = leftSide)
                     else -> builder.setBigIslandInfo(
                         left  = leftSide,
                         right = ImageTextInfoRight(
