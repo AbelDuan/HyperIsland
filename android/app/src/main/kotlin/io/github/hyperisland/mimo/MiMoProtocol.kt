@@ -24,6 +24,7 @@ object MiMoProtocol {
     const val METHOD_STATE = "state"
 
     const val KEY_WORKER = "worker"
+    const val KEY_REPLY = "reply"
     const val KEY_ID = "id"
     const val KEY_PROMPT = "prompt"
     const val KEY_TIMEOUT_MS = "timeoutMs"

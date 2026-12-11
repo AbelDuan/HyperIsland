@@ -38,6 +38,7 @@ object MiMoWorker {
     private const val INIT_TIMEOUT_MS = 30_000L
     private const val CHAT_TIMEOUT_MS = 90_000L
     private const val ATTACH_RETRY_MS = 2_000L
+    private const val HEARTBEAT_MS = 60_000L
 
     @Volatile
     private var started = false
@@ -46,6 +47,7 @@ object MiMoWorker {
     private var handler: Handler? = null
     private var appContext: Context? = null
     private var broker: Messenger? = null
+    private var replyTo: Messenger? = null
     private val inference = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "HyperIsland-MiMo-Infer").apply { isDaemon = true }
     }
@@ -73,11 +75,18 @@ object MiMoWorker {
         }
         loader = classLoader
         val thread = HandlerThread("HyperIsland-MiMo").apply { start() }
-        handler = Handler(thread.looper).also { h ->
-            broker = Messenger(h)
+        handler = Handler(thread.looper) { message ->
+            when (message.what) {
+                MiMoProtocol.MSG_JOB -> onJob(message)
+                else -> Log.w(TAG, "unexpected message ${message.what}")
+            }
+            true
         }
+        broker = Messenger(handler)
         Log.i(TAG, "worker installed in AIService process")
         handler?.post { awaitContext() }
+        // provider 进程可能随时被回收，worker 定期重新注册（幂等），保证状态与回传通道可用
+        handler?.postDelayed(heartbeat, HEARTBEAT_MS)
     }
 
     // ── 与 provider 的桥 ──────────────────────────────────────────────────────
@@ -97,7 +106,18 @@ object MiMoWorker {
         val messenger = broker ?: return
         val extras = Bundle().apply { putParcelable(MiMoProtocol.KEY_WORKER, messenger) }
         try {
-            context.contentResolver.call(Uri.parse(MiMoProtocol.URI), MiMoProtocol.METHOD_ATTACH, null, extras)
+            val ack = context.contentResolver.call(
+                Uri.parse(MiMoProtocol.URI),
+                MiMoProtocol.METHOD_ATTACH,
+                null,
+                extras,
+            )
+            @Suppress("DEPRECATION")
+            replyTo = ack?.getParcelable(MiMoProtocol.KEY_REPLY) as? Messenger
+            if (replyTo == null) {
+                // provider 未回传 reply 通道，等下一次重试
+                throw IllegalStateException("no-reply-channel")
+            }
             status = "attached"
             Log.i(TAG, "attached to broker")
             report("installed")
@@ -114,6 +134,13 @@ object MiMoWorker {
         method.isAccessible = true
         method.invoke(null) as? Context
     }.getOrNull()
+
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            if (replyTo == null || broker == null) attach()
+            handler?.postDelayed(this, HEARTBEAT_MS)
+        }
+    }
 
     private fun onJob(msg: Message) {
         val data = msg.data ?: return
@@ -143,12 +170,18 @@ object MiMoWorker {
         if (result.isFailure) report("error:${describe(result.exceptionOrNull())}")
         val message = Message.obtain(null, MiMoProtocol.MSG_RESULT).apply { data = bundle }
         handlerRef.post {
-            val target = broker ?: return@post
+            val target = replyTo ?: run {
+                Log.w(TAG, "no reply channel, re-attaching")
+                replyTo = null
+                attach()
+                return@post
+            }
             try {
                 target.send(message)
             } catch (t: Throwable) {
                 Log.w(TAG, "reply failed: ${t.javaClass.simpleName}")
                 // provider 进程可能重启过，重新注册
+                replyTo = null
                 attach()
             }
         }
@@ -158,7 +191,7 @@ object MiMoWorker {
 
     private fun report(stage: String) {
         val handlerRef = handler ?: return
-        val target = broker ?: return
+        val target = replyTo ?: return
         val message = Message.obtain(null, MiMoProtocol.MSG_STATE).apply {
             data = Bundle().apply { putString(MiMoProtocol.KEY_STAGE, stage) }
         }

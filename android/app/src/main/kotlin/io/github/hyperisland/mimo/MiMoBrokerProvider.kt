@@ -31,7 +31,11 @@ class MiMoBrokerProvider : ContentProvider() {
             @Suppress("DEPRECATION")
             val messenger = extras?.getParcelable(MiMoProtocol.KEY_WORKER) as? Messenger
             MiMoBroker.attach(messenger)
-            Bundle().apply { putBoolean(MiMoProtocol.KEY_OK, messenger != null) }
+            Bundle().apply {
+                putBoolean(MiMoProtocol.KEY_OK, messenger != null)
+                // 把 provider 自己的回传通道交给 worker，否则结果发不回来
+                putParcelable(MiMoProtocol.KEY_REPLY, MiMoBroker.replyMessenger())
+            }
         }
 
         MiMoProtocol.METHOD_GENERATE -> MiMoBroker.generate(extras)
