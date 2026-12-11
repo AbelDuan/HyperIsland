@@ -115,3 +115,38 @@ strings -a classes.dex | grep mimo_lora_offline_xiaoai   # API 名是否还在
 - 单实例、串行；冷启动首次请求要等模型加载（本地引擎超时下限 8 s）。
 - provider `io.github.hyperisland.mimo` 必须 `exported=true`（SystemUI 是独立 uid），只回模型输出。
 - 反射依赖 aiservice 内部实现，属“跟随版本”的能力，不保证跨大版本。
+
+## 7. 发布与验证记录
+
+| 版本 | 日期 | 说明 |
+|---|---|---|
+| `3.3.7-mimo.1` | 2026-12-11 | 端侧 MiMo 引擎首次接入（debug 签名，已废弃） |
+| `3.3.7-mimo.5` | 2026-12-11 | 首个 R8 正式版 + 正式签名 `55da…054f` |
+| `3.3.7-mimo.6` | 2026-12-12 | 修复「图标和文字挤在同一侧、另一侧空白」：右栏空文本回退应用名，仍为空则不下发右栏组件 |
+
+`3.3.7-mimo.6` 实机验证（2608BPX34X / HyperOS OS4.0.32 / aiservice 4.2.17）：
+
+- APK 9.06 MB，`versionCode 2026120707`，`CN=HyperIsland` 正式签名；
+- 已安装包与本地产物的 `classes.dex`、`AndroidManifest.xml` SHA-256 一致；
+- 模块成功注入 SystemUI：`grep -c hyperisland /proc/$(pidof com.android.systemui)/maps` = 2。
+
+### 安装后的固定动作（必做）
+
+`pm install` 会换 `/data/app/~~xxx` 目录，而 lspd 的 `modules_config.db.apk_path` 不会自动更新，
+模块会被**静默跳过**（管理器开关正常、作用域全勾、logcat 一条日志都没有）。实测有效顺序：
+
+1. 安装 APK；
+2. LSPosed 管理器 → 模块 → HyperIsland → **「启用模块」关一次再打开**（这一步会重写 DB 行，实测 DB 里的路径随即变成新路径）；
+3. `killall com.android.systemui`（或 `am force-stop`），让新代码进新进程；
+4. 校验：`/proc/$(pidof com.android.systemui)/maps` 命中数 > 0；面板里端侧状态显示 `worker 已就绪`。
+
+> 复制 APK 回旧路径、直接改 `/data/adb` 都验证过不可行（前者会被包管理器破坏，后者属禁改区）；普通软重启不动 lspd，只有「月虹」的过检测软重启能重扫。
+
+## 8. 上游同步脚本
+
+```bash
+./scripts/sync-upstream.sh          # fetch + merge upstream/main，并自动核对 6 处关键接线
+```
+
+脚本会在合并后检查：作用域是否含 `com.xiaomi.aiservice`、`MiMoWorker` 分发、`pref_ai_engine` 的三处登记、
+AI 模板的端侧分支、渲染器的空右栏处理，最后打印当前版本号提醒出包。
