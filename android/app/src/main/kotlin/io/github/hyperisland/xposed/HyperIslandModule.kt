@@ -79,6 +79,7 @@ import io.github.hyperisland.faceisland.FaceIslandHook
 import io.github.hyperisland.mimo.MiMoProtocol
 import io.github.hyperisland.mimo.MiMoWorker
 import io.github.hyperisland.xposed.utils.HookUtils
+import io.github.hyperisland.xposed.utils.ParamCompat
 import io.github.hyperisland.xposed.diagnostics.IslandPerformanceMonitor
 
 /**
@@ -91,6 +92,13 @@ class HyperIslandModule : XposedModule() {
 
     override fun onPackageLoaded(param: PackageLoadedParam) {
         initializeConfigManager()
+        // 其它模块在这个回调里 createPackageContext 会让 LSPosed 重入一次，
+        // 那时 LoadedApk 的 ClassLoader 还没就位（getDefaultClassLoader() 为 null），
+        // 任何 hook 都装不上，直接跳过；类加载器就绪后还会有一次正常回调。
+        if (ParamCompat.defaultClassLoaderOrNull(param) == null) {
+            log { "onPackageLoaded: pkg=${param.packageName} classLoader not ready, skip re-entrant call" }
+            return
+        }
         log { "onPackageLoaded: pkg=${param.packageName}" }
         
         when (param.packageName) {

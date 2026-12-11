@@ -123,7 +123,7 @@ object MiMoWorker {
             report("installed")
         } catch (t: Throwable) {
             status = "waiting-broker"
-            Log.w(TAG, "attach failed: ${t.javaClass.simpleName}")
+            Log.w(TAG, "attach failed: ${t.javaClass.simpleName}: ${t.message}", t)
             handler?.postDelayed({ attach() }, ATTACH_RETRY_MS)
         }
     }

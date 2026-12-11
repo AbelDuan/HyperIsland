@@ -3,6 +3,7 @@ package io.github.hyperisland.faceisland
 import io.github.hyperisland.xposed.ConfigManager
 import io.github.hyperisland.xposed.log
 import io.github.hyperisland.xposed.logError
+import io.github.hyperisland.xposed.utils.ParamCompat
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
 
@@ -19,12 +20,13 @@ object FaceIslandHook {
 
     /** 只在这两个目标里注册；插件通常被 SystemUI 以类加载器方式载入，入口另由 HookRegistrar 处理。 */
     fun install(module: XposedModule, param: PackageLoadedParam) {
+        val classLoader = ParamCompat.defaultClassLoaderOrNull(param) ?: return
         try {
             com.leon.superisland.module.RuntimeSettings.bind(module)
             com.leon.superisland.module.HookRegistrar.register(
                 module,
                 param.packageName,
-                param.defaultClassLoader,
+                classLoader,
             )
             module.log { "$TAG: native engine registered for ${param.packageName}" }
         } catch (throwable: Throwable) {

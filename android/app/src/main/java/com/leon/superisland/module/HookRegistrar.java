@@ -26,6 +26,9 @@ public final class HookRegistrar {
             Collections.newSetFromMap(new WeakHashMap<ClassLoader, Boolean>());
     private static final Set<String> MISSING_TARGETS =
             Collections.synchronizedSet(new java.util.LinkedHashSet<String>());
+    /** 同一个 SystemUI 类加载器只装一次：包加载回调可能被重入。 */
+    private static final Set<ClassLoader> REGISTERED_SYSTEMUI =
+            Collections.newSetFromMap(new WeakHashMap<ClassLoader, Boolean>());
 
     private HookRegistrar() {
     }
@@ -35,6 +38,12 @@ public final class HookRegistrar {
             currentModule = module;
             RuntimeSettings.bind(module);
             if ("com.android.systemui".equals(packageName)) {
+                synchronized (REGISTERED_SYSTEMUI) {
+                    if (!REGISTERED_SYSTEMUI.add(classLoader)) {
+                        RuntimeSettings.persistInfo(TAG, "SystemUI 已挂接，跳过重复注册");
+                        return;
+                    }
+                }
                 registerSystemUi(module, classLoader);
             } else if ("miui.systemui.plugin".equals(packageName)) {
                 registerPluginOnce(module, classLoader, "独立插件进程");

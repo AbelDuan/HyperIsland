@@ -15,6 +15,7 @@ import io.github.hyperisland.BuildConfig
 import io.github.hyperisland.data.IslandPerformanceContract as Contract
 import io.github.hyperisland.xposed.ConfigManager
 import io.github.hyperisland.xposed.hook.BaseHook
+import io.github.hyperisland.xposed.logError
 import io.github.hyperisland.xposed.hook.SystemUI.SoftGlass.SoftGlassController
 import io.github.hyperisland.xposed.islanddispatch.definition.IslandDispatchContract
 import io.github.hyperisland.xposed.utils.HookUtils
@@ -81,16 +82,21 @@ internal object IslandPerformanceMonitor : BaseHook(), Choreographer.FrameCallba
     override fun onInit(module: XposedModule, param: PackageLoadedParam) {
         moduleRef = module
         initialized = true
-        HookUtils.hookDynamicClassLoaders(module, param.defaultClassLoader) { loader ->
-            handler.post {
-                loaders.removeAll { it.get() == null }
-                if (loaders.none { it.get() === loader } && loaders.size < 32) {
-                    loaders.add(WeakReference(loader))
+        try {
+            HookUtils.hookDynamicClassLoaders(module, param.defaultClassLoader) { loader ->
+                handler.post {
+                    loaders.removeAll { it.get() == null }
+                    if (loaders.none { it.get() === loader } && loaders.size < 32) {
+                        loaders.add(WeakReference(loader))
+                    }
+                    if (currentSession != null) observeLoader(loader)
                 }
-                if (currentSession != null) observeLoader(loader)
             }
+            HookUtils.getContext(param.defaultClassLoader)?.let(::registerReceiver)
+        } catch (throwable: Throwable) {
+            // 打完整堆栈：BaseHook 的 catch 只记录 message，定位不到具体语句。
+            module.logError(getTag(), "onInit failed", throwable)
         }
-        HookUtils.getContext(param.defaultClassLoader)?.let(::registerReceiver)
     }
 
     override fun onConfigChanged() {

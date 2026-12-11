@@ -81,6 +81,24 @@ SuperIsland 原本读独立的 `super_island_settings` 远程偏好。移植后
 - `res/raw/keep.xml` 已把两个 Lottie 文件加入 `tools:keep`，避免资源压缩裁掉
   （循环光环靠 `getIdentifier(name, "raw", 包名)` 运行时取，名字不是编译期常量）。
 
+## 已知坑：包加载回调会被重入
+
+`onPackageLoaded` 不是一次性的。别的模块在这个回调里调 `createPackageContext`
+会让 LSPosed 在 `LoadedApk` 还没挂好 ClassLoader 时**再回调一次**，
+那时 `PackageLoadedParam.getDefaultClassLoader()` 返回 null，Kotlin 侧读它直接抛
+`NullPointerException: getDefaultClassLoader(...) must not be null`。
+
+现场：本机 `com.abel.os4freeformx` 的 `AppCtx.fixPackage` → `createPackageContext`
+→ `LoadedApk.<init>` → `callOnPackageLoaded`，于是 HyperIsland 的每个子 Hook 都在重入里炸一遍。
+
+修法（已落地）：
+
+1. `io.github.hyperisland.xposed.utils.ParamCompat`（Java）读类加载器，null 如实返回；
+   Kotlin 的 `param.defaultClassLoader` 会插非空断言，不能在 Kotlin 里直接读。
+2. `HyperIslandModule.onPackageLoaded` 入口判断为 null 就跳过本次回调，等类加载器就绪后的
+   那次正常回调再装 hook。
+3. `HookRegistrar` 对同一个 SystemUI ClassLoader 只注册一次，重入不会重复挂接。
+
 ## 与上游同步
 
 SuperIsland 更新时，重取这些路径并覆盖本地同名文件，然后重新适配：
