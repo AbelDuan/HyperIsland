@@ -21,6 +21,10 @@ git fetch upstream && git merge upstream/main
 | `android/app/src/main/kotlin/.../mimo/*` | 上游没有，我们是新增 | 理论上不冲突 |
 | `compose/data/ConfigSectionRegistry.kt`、`data/RemotePrefsRouting.kt` | 各多一行 `pref_ai_engine` | 保留我们的那一行 |
 | `AiConfigPage.kt` / `AiConfigDialogs.kt` / 模板 `AINotificationIslandNotification.kt` | 我们的引擎分支插在原有代码里 | 冲突时以「上游结构 + 我们的分支」手工合并 |
+| `scope.list` 里的 `miui.systemui.plugin` | 人脸岛的岛模板桥需要这个作用域 | 保留我们的条目 |
+| `HyperIslandModule.kt` 的 `com.android.systemui` 分支 | 人脸岛引擎在这里二选一 | 保留 `FaceIslandHook` 判断 |
+| `FaceUnlockIslandPage.kt` | 加了引擎 / 图案 / 宽度 / 保留设置 | 以上游 UI 结构为骨架重新挂我们的行 |
+| `app/build.gradle.kts`、`proguard-rules.pro` | FaceManager 编译桩与人脸岛 keep 规则 | 保留我们的 task 与 keep 段 |
 
 ### 合并后必须核对
 
@@ -150,3 +154,16 @@ strings -a classes.dex | grep mimo_lora_offline_xiaoai   # API 名是否还在
 
 脚本会在合并后检查：作用域是否含 `com.xiaomi.aiservice`、`MiMoWorker` 分发、`pref_ai_engine` 的三处登记、
 AI 模板的端侧分支、渲染器的空右栏处理，最后打印当前版本号提醒出包。
+
+## 9. 人脸解锁岛（移植自 SuperIsland）
+
+完整说明见 [FACE_ISLAND.md](FACE_ISLAND.md)。要点：
+
+- 两套引擎二选一：`pref_face_unlock_island_engine` = `native_super`（默认，视图级实现）或 `classic`（原通知 + 岛模板实现）。
+- 原生引擎的代码在 `com.android.systemui.faceisland`、`miui.systemui.dynamicisland.faceisland`、
+  `com.leon.superisland`（只取需要的几个类）以及 `io.github.hyperisland.faceisland` 适配层。
+- 面板只暴露**磨砂超级岛**：呈现方式固定 `super_only`、材质固定 `light_frost`，
+  中岛尺寸 / 深色背景 / 锁头样式 / 指纹隐藏都在 `FaceIslandPrefs` 里写死，不再出现在 UI。
+- 只从 SuperIsland 同步人脸岛相关路径：`./scripts/sync-superisland.sh`（会自动重打
+  `RuntimeSettings` 与 `HookRegistrar` 的两处补丁）。
+- 生效前提：LSPosed 作用域里勾上 `miui.systemui.plugin`；改完设置要重启 SystemUI。

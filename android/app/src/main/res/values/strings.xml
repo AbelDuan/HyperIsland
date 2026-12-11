@@ -1509,4 +1509,16 @@
     <string name="ai_local_state_ready">worker ready</string>
     <string name="ai_local_state_idle">not connected</string>
     <string name="ai_local_state_refresh">Refresh status</string>
+    <string name="ext_face_engine">Unlock animation engine</string>
+    <string name="ext_face_engine_summary">Native draws the unlock animation straight on the lock screen</string>
+    <string name="ext_face_engine_native">Native Super Island (recommended)</string>
+    <string name="ext_face_engine_classic">Classic notification Island</string>
+    <string name="ext_face_glyph">Success glyph</string>
+    <string name="ext_face_glyph_summary">Shown once face or fingerprint unlock succeeds</string>
+    <string name="ext_face_glyph_smile">Smile</string>
+    <string name="ext_face_glyph_check">Check</string>
+    <string name="ext_face_glyph_loop">Dynamic halo</string>
+    <string name="ext_face_island_width">Island width</string>
+    <string name="ext_face_desktop_hold">Hold after unlock</string>
+    <string name="ext_face_seconds">%1$s s</string>
 </resources>

@@ -75,6 +75,7 @@ import io.github.hyperisland.xposed.hook.SystemUI.extensions.UnlockAllFocusHook
 import io.github.hyperisland.xposed.hook.UnlockFocusAuthHook
 import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
 import io.github.libxposed.api.XposedModule
+import io.github.hyperisland.faceisland.FaceIslandHook
 import io.github.hyperisland.mimo.MiMoProtocol
 import io.github.hyperisland.mimo.MiMoWorker
 import io.github.hyperisland.xposed.utils.HookUtils
@@ -98,8 +99,14 @@ class HyperIslandModule : XposedModule() {
                 SystemUiEffectLevelHook.init(this, param)
                 HookUtils.initializeLoaderDiagnostics(this, param.defaultClassLoader)
                 if (ConfigManager.getBoolean("pref_face_unlock_island", false)) {
-                    FaceUnlockStateHook.init(this, param)
-                    KeyguardUnlockStateHook.init(this, param)
+                    if (FaceIslandHook.isNativeEngine()) {
+                        // 视图级人脸岛（移植自 SuperIsland）：直接接管锁屏解锁动画
+                        FaceIslandHook.install(this, param)
+                    } else {
+                        // 经典引擎：通知 + 岛模板驱动
+                        FaceUnlockStateHook.init(this, param)
+                        KeyguardUnlockStateHook.init(this, param)
+                    }
                 }
                 if (ConfigManager.getBoolean("pref_hide_lockscreen_face_unlock_icon", false)) {
                     LockscreenFaceUnlockUiHook.init(this, param)
@@ -241,6 +248,16 @@ class HyperIslandModule : XposedModule() {
                 if (LockscreenWidgetPageHook.isDeviceCenterMode()) {
                     LockscreenNegativePageHook.init(this, param)
                 }
+
+            // 人脸岛的岛模板桥需要挂到系统界面插件的类加载器上；
+            // 多数机型由 SystemUI 以 ClassLoader 载入（见 HookRegistrar），这里覆盖独立进程的情况。
+            "miui.systemui.plugin" -> {
+                if (ConfigManager.getBoolean("pref_face_unlock_island", false) &&
+                    FaceIslandHook.isNativeEngine()
+                ) {
+                    FaceIslandHook.install(this, param)
+                }
+            }
 
         }
     }

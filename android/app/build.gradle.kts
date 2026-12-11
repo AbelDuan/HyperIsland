@@ -1,3 +1,5 @@
+import org.gradle.api.tasks.compile.JavaCompile
+import org.gradle.jvm.tasks.Jar
 import java.util.Properties
 
 val buildTime = providers.gradleProperty("buildTime")
@@ -8,6 +10,24 @@ val appVersionCode = providers.gradleProperty("appVersionCode").map(String::toIn
 val nativeTapBuild = providers.gradleProperty("nativeTapBuild").getOrElse("")
 require(nativeTapBuild.isEmpty() || nativeTapBuild.matches(Regex("[0-9a-f]{64}"))) {
     "nativeTapBuild must be the source_sha256 from the HyperSpectrum native build manifest"
+}
+
+// 人脸岛（移植自 SuperIsland）反射调用系统隐藏类 android.hardware.face.FaceManager，
+// 这里只编一份编译桩，绝不打进模块 APK。
+val compileFaceApiStubs = tasks.register<JavaCompile>("compileFaceApiStubs") {
+    source = project.fileTree(rootProject.file("compile-stubs")) {
+        include("android/hardware/face/FaceManager.java")
+    }
+    classpath = project.files()
+    destinationDirectory.set(layout.buildDirectory.dir("generated/face-api-stubs/classes"))
+    options.release.set(21)
+}
+
+val faceApiStubsJar = tasks.register<Jar>("faceApiStubsJar") {
+    dependsOn(compileFaceApiStubs)
+    archiveFileName.set("face-api-stubs.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("generated/face-api-stubs"))
+    from(compileFaceApiStubs.map { it.destinationDirectory })
 }
 
 plugins {
@@ -142,6 +162,7 @@ dependencies {
     implementation(libs.hyperisland.kit)
     implementation(libs.aptabase.kotlin)
     implementation(libs.dexkit)
+    compileOnly(files(faceApiStubsJar))
     compileOnly(libs.libxposed.api)
     implementation(libs.libxposed.service)
 }

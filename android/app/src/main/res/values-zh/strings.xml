@@ -1515,4 +1515,16 @@
     <string name="ai_local_state_ready">worker 已就绪</string>
     <string name="ai_local_state_idle">未连接</string>
     <string name="ai_local_state_refresh">刷新状态</string>
+    <string name="ext_face_engine">解锁动画引擎</string>
+    <string name="ext_face_engine_summary">原生引擎直接在锁屏上绘制解锁动画</string>
+    <string name="ext_face_engine_native">原生超级岛（推荐）</string>
+    <string name="ext_face_engine_classic">经典通知岛</string>
+    <string name="ext_face_glyph">成功图案</string>
+    <string name="ext_face_glyph_summary">人脸或指纹解锁成功后显示</string>
+    <string name="ext_face_glyph_smile">笑脸</string>
+    <string name="ext_face_glyph_check">对勾</string>
+    <string name="ext_face_glyph_loop">动态光环</string>
+    <string name="ext_face_island_width">超级岛宽度</string>
+    <string name="ext_face_desktop_hold">解锁后保留</string>
+    <string name="ext_face_seconds">%1$s 秒</string>
 </resources>

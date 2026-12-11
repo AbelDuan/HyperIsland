@@ -14,11 +14,19 @@ import io.github.hyperisland.compose.component.PreferenceSwitch
 import io.github.hyperisland.compose.component.SectionTitle
 import io.github.hyperisland.compose.data.FlutterPrefsRepository
 import io.github.hyperisland.compose.data.rememberBooleanPreference
+import io.github.hyperisland.compose.data.rememberLongPreference
 import io.github.hyperisland.compose.data.rememberStringPreference
 import io.github.hyperisland.compose.service.XposedScopeService
+import io.github.hyperisland.faceisland.FaceIslandPrefs
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
+
+/** 超级岛宽度的可选档位。 */
+private val WIDTH_VALUES = listOf(85L, 100L, 115L, 130L)
+
+/** 解锁后保留时长的可选档位（毫秒）。 */
+private val HOLD_VALUES = listOf(0L, 500L, 800L, 1500L, 3000L)
 
 @Composable
 internal fun FaceUnlockIslandPage(prefs: FlutterPrefsRepository, onBack: () -> Unit) {
@@ -27,11 +35,28 @@ internal fun FaceUnlockIslandPage(prefs: FlutterPrefsRepository, onBack: () -> U
     val snackbar = remember { SnackbarHostState() }
     val scopeFailed = stringResource(R.string.ext_scope_failed)
     val restartRequired = stringResource(R.string.restart_scope_app)
+
     val enabled = rememberBooleanPreference(prefs, KEY_FACE_UNLOCK_ISLAND, false)
+    val engine = rememberStringPreference(prefs, FaceIslandPrefs.KEY_ENGINE, FaceIslandPrefs.ENGINE_NATIVE)
+    val native = engine.value == FaceIslandPrefs.ENGINE_NATIVE
+
+    // 原生引擎：磨砂超级岛，成功图案 / 宽度 / 解锁后保留
+    val glyph = rememberStringPreference(prefs, FaceIslandPrefs.KEY_NATIVE_GLYPH, FaceIslandPrefs.GLYPH_SMILE)
+    val widthPercent = rememberLongPreference(prefs, FaceIslandPrefs.KEY_NATIVE_WIDTH_PERCENT, 100L)
+    val desktopHold = rememberLongPreference(prefs, FaceIslandPrefs.KEY_NATIVE_DESKTOP_HOLD_MS, 800L)
+
+    // 经典引擎
     val firstFloat = rememberBooleanPreference(prefs, KEY_FACE_UNLOCK_FIRST_FLOAT, true)
     val animation = rememberStringPreference(prefs, KEY_FACE_UNLOCK_ANIMATION, MODE_DEFAULT)
     val keep = rememberBooleanPreference(prefs, KEY_FACE_UNLOCK_KEEP, false)
     val animationValues = listOf(MODE_DEFAULT, ANIMATION_LOCK, ANIMATION_LOCK_2)
+
+    val engineValues = listOf(FaceIslandPrefs.ENGINE_NATIVE, FaceIslandPrefs.ENGINE_CLASSIC)
+    val glyphValues = listOf(
+        FaceIslandPrefs.GLYPH_SMILE,
+        FaceIslandPrefs.GLYPH_CHECK,
+        FaceIslandPrefs.GLYPH_LOOP,
+    )
 
     fun show(message: String) { scope.launch { snackbar.showSnackbar(message) } }
 
@@ -39,7 +64,7 @@ internal fun FaceUnlockIslandPage(prefs: FlutterPrefsRepository, onBack: () -> U
         title = stringResource(R.string.ext_face_settings),
         onBack = onBack,
         snackbarHost = { SnackbarHost(snackbar) },
-        restartPackages = RESTART_SCOPE_ISLAND,
+        restartPackages = RESTART_SCOPE_ISLAND + listOf("miui.systemui.plugin"),
     ) {
         item {
             SectionTitle(stringResource(R.string.config))
@@ -52,7 +77,7 @@ internal fun FaceUnlockIslandPage(prefs: FlutterPrefsRepository, onBack: () -> U
                 ) { value ->
                     val granted = !value || XposedScopeService.requestScope(
                         context,
-                        listOf("com.android.systemui"),
+                        listOf("com.android.systemui", "miui.systemui.plugin"),
                     ).onFailure { show(it.message ?: scopeFailed) }.isSuccess
                     if (granted) {
                         enabled.value = value
@@ -60,12 +85,71 @@ internal fun FaceUnlockIslandPage(prefs: FlutterPrefsRepository, onBack: () -> U
                         show(restartRequired)
                     }
                 }
+                PreferenceDropdown(
+                    title = stringResource(R.string.ext_face_engine),
+                    summary = stringResource(R.string.ext_face_engine_summary),
+                    icon = null,
+                    items = listOf(
+                        stringResource(R.string.ext_face_engine_native),
+                        stringResource(R.string.ext_face_engine_classic),
+                    ),
+                    selectedIndex = engineValues.indexOf(engine.value).coerceAtLeast(0),
+                    enabled = enabled.value,
+                ) { index ->
+                    engine.value = engineValues[index]
+                    prefs.putString(FaceIslandPrefs.KEY_ENGINE, engineValues[index])
+                    show(restartRequired)
+                }
+                PreferenceDropdown(
+                    title = stringResource(R.string.ext_face_glyph),
+                    summary = stringResource(R.string.ext_face_glyph_summary),
+                    icon = null,
+                    items = listOf(
+                        stringResource(R.string.ext_face_glyph_smile),
+                        stringResource(R.string.ext_face_glyph_check),
+                        stringResource(R.string.ext_face_glyph_loop),
+                    ),
+                    selectedIndex = glyphValues.indexOf(glyph.value).coerceAtLeast(0),
+                    enabled = enabled.value && native,
+                ) { index ->
+                    glyph.value = glyphValues[index]
+                    prefs.putString(FaceIslandPrefs.KEY_NATIVE_GLYPH, glyphValues[index])
+                }
+                PreferenceDropdown(
+                    title = stringResource(R.string.ext_face_island_width),
+                    summary = null,
+                    icon = null,
+                    items = WIDTH_VALUES.map { stringResource(R.string.percent_value, it.toInt()) },
+                    selectedIndex = WIDTH_VALUES.indexOf(widthPercent.value).coerceAtLeast(1),
+                    enabled = enabled.value && native,
+                ) { index ->
+                    widthPercent.value = WIDTH_VALUES[index]
+                    prefs.putLong(FaceIslandPrefs.KEY_NATIVE_WIDTH_PERCENT, WIDTH_VALUES[index])
+                }
+                PreferenceDropdown(
+                    title = stringResource(R.string.ext_face_desktop_hold),
+                    summary = null,
+                    icon = null,
+                    items = HOLD_VALUES.map { stringResource(R.string.ext_face_seconds, (it / 1000f).toString()) },
+                    selectedIndex = HOLD_VALUES.indexOf(desktopHold.value).coerceAtLeast(2),
+                    enabled = enabled.value && native,
+                ) { index ->
+                    desktopHold.value = HOLD_VALUES[index]
+                    prefs.putLong(FaceIslandPrefs.KEY_NATIVE_DESKTOP_HOLD_MS, HOLD_VALUES[index])
+                }
+            }
+        }
+
+        // 经典通知岛引擎的原有开关
+        item {
+            SectionTitle(stringResource(R.string.ext_face_engine_classic))
+            AppCard(modifier = Modifier.fillMaxWidth()) {
                 PreferenceSwitch(
                     title = stringResource(R.string.ext_face_first_float),
                     summary = stringResource(R.string.ext_face_first_float_summary),
                     icon = null,
                     checked = firstFloat.value,
-                    enabled = enabled.value,
+                    enabled = enabled.value && !native,
                 ) { value -> firstFloat.value = value; prefs.putBoolean(KEY_FACE_UNLOCK_FIRST_FLOAT, value) }
                 PreferenceDropdown(
                     title = stringResource(R.string.ext_animation_style),
@@ -81,7 +165,7 @@ internal fun FaceUnlockIslandPage(prefs: FlutterPrefsRepository, onBack: () -> U
                         stringResource(R.string.ext_lock_2),
                     ),
                     selectedIndex = animationValues.indexOf(animation.value).coerceAtLeast(0),
-                    enabled = enabled.value,
+                    enabled = enabled.value && !native,
                 ) { index ->
                     animation.value = animationValues[index]
                     prefs.putString(KEY_FACE_UNLOCK_ANIMATION, animationValues[index])
@@ -91,7 +175,7 @@ internal fun FaceUnlockIslandPage(prefs: FlutterPrefsRepository, onBack: () -> U
                     summary = null,
                     icon = null,
                     checked = keep.value,
-                    enabled = enabled.value,
+                    enabled = enabled.value && !native,
                 ) { value -> keep.value = value; prefs.putBoolean(KEY_FACE_UNLOCK_KEEP, value) }
             }
         }

@@ -1,2 +1,2 @@
 <resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@drawable/ic_settings_entry,@drawable/ic_settings_entry_outline" />
+    tools:keep="@drawable/ic_settings_entry,@drawable/ic_settings_entry_outline,@raw/loop_face_ring,@raw/loop_fingerprint" />

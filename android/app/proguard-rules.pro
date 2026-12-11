@@ -23,3 +23,10 @@
 # 端侧 MiMo：provider 由 manifest 引用，worker 跨进程反射调用 aiservice 的类，
 # 保留整包原名，便于 logcat 与既有安装版本对比排查。
 -keep class io.github.hyperisland.mimo.** { *; }
+
+# 人脸解锁岛（移植自 SuperIsland）：入口全靠反射定位系统内部类，
+# 并被 HookRegistrar 以方法名调用；整包保留，别让 R8 改名或裁掉。
+-keep class io.github.hyperisland.faceisland.** { *; }
+-keep class com.android.systemui.faceisland.** { *; }
+-keep class miui.systemui.dynamicisland.faceisland.** { *; }
+-keep class com.leon.superisland.** { *; }
