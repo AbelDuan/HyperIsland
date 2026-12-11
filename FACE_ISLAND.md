@@ -132,3 +132,5 @@ SuperIsland 更新时，重取这些路径并覆盖本地同名文件，然后�
 | 只有扫描没有成功图案 | 安全中心的图案素材读不到时走内置绘制，属正常；检查 `pref_face_unlock_island_native_glyph` |
 | 解锁后岛不收 | `pref_face_unlock_island_native_collapse`（进桌面后 / 出结果后）与保留时长 |
 | 模块整体没注入 | `pm path` 与 `modules_config.db` 的 `apk_path` 是否一致（见 MAINTAINING-FORK.md） |
+| SystemUI 启动报 `HyperIsland[Performance] init failed` | 包加载回调被重入、`defaultClassLoader` 为 null，见上文「已知坑」；`3.3.7-mimo.10` 起已修 |
+| `MiMoWorker: Unknown authority io.github.hyperisland.mimo` | 端侧模型桥不是人脸岛的问题：AMS 解析不到 provider（`Can't resolve content provider`），provider 声明与发布均正常，属独立待办 |

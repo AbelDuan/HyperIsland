@@ -127,6 +127,16 @@ strings -a classes.dex | grep mimo_lora_offline_xiaoai   # API 名是否还在
 | `3.3.7-mimo.1` | 2026-12-11 | 端侧 MiMo 引擎首次接入（debug 签名，已废弃） |
 | `3.3.7-mimo.5` | 2026-12-11 | 首个 R8 正式版 + 正式签名 `55da…054f` |
 | `3.3.7-mimo.6` | 2026-12-12 | 修复「图标和文字挤在同一侧、另一侧空白」：右栏空文本回退应用名，仍为空则不下发右栏组件 |
+| `3.3.7-mimo.7` | 2026-12-12 | 人脸解锁岛换成 SuperIsland 原生视图引擎（默认 `native_super`），新增 `miui.systemui.plugin` 作用域、FaceManager 编译桩、Lottie 资源与整套 keep 规则 |
+| `3.3.7-mimo.8` | 2026-12-12 | 面板收缩为「磨砂超级岛」：呈现固定 `super_only`、材质固定 `light_frost`，移除中岛尺寸 / 材质 / 锁头 / 收起时机等调了没反应的项 |
+| `3.3.7-mimo.10` | 2026-12-12 | 修 `onPackageLoaded` 重入导致的 `init failed`（`defaultClassLoader` 为 null）；`HookRegistrar` 按类加载器加注册幂等 |
+| `3.3.7-mimo.14` | 2026-12-12 | 重入修复定稿；MiMo attach 失败日志带异常消息，便于定位。实机验证 `onInit failed` 计数 0 |
+
+`3.3.7-mimo.14` 实机验证（同机）：
+
+- `3.3.7-mimo.14` / `2026120715`，APK 9.98 MB，正式签名 `55da…054f`；
+- SystemUI 冷启动后 `logcat | grep -c "onInit failed"` = **0**（修复前每次必现）；
+- 人脸岛走原生引擎：`dumpsys activity providers` 与窗口日志可见 `SuperIslandNativeFace` / `FaceIslandHostView`。
 
 `3.3.7-mimo.6` 实机验证（2608BPX34X / HyperOS OS4.0.32 / aiservice 4.2.17）：
 
