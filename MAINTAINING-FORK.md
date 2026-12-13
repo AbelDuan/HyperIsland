@@ -3,6 +3,27 @@
 本 fork = 上游 `1812z/HyperIsland` + 端侧 MiMo 引擎（玄戒 O3）。
 所有改动集中在一个包 `io.github.hyperisland.mimo` 和四处接线，上游更新时按下面流程走即可。
 
+## 0. 版本号策略：与上游完全一致
+
+本 fork 的 `applicationId`、`namespace`、`appVersionName`、`appVersionCode` **整份等于上游**
+`1812z/HyperIsland`，不带任何后缀。原因：上游一发包，版本号就会变，用一条命令就能确认自己是不是落后了。
+
+自己的迭代记在 `forkPatch`（`android/gradle.properties`），不影响版本号：
+
+```bash
+./scripts/check-upstream.sh
+# 本地   3.3.7(2026120701) · fork14 · io.github.hyperisland
+# 上游   3.3.7(2026120701)
+# 上游头 c7021115 2026-12-12T14:54:57 readme
+# 已与上游同步：版本号完全一致，没有新版本需要合入。
+```
+
+- 关于页显示成 `3.3.7(2026120701) · fork14`（`BuildConfig.FORK_PATCH`）。
+- 出包时 `BUMP=1 ./scripts/build-fork.sh` 只把 `forkPatch` 加一，**不动** `appVersion*`。
+- 合入上游后，`appVersionName/Code` 跟着上游一起变，`forkPatch` 继续累加，两边互不影响。
+- 注意：把版本号降到上游值那一次安装，`versionCode` 比之前装的低，需要
+  `pm install -r -d`（允许降级）；之后上游再涨版本就不会再遇到。
+
 ## 1. 同步上游
 
 ```bash

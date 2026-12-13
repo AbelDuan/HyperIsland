@@ -24,20 +24,19 @@ done
 [[ -f "$KEYSTORE_PATH" ]] || { echo "密钥库不存在：$KEYSTORE_PATH" >&2; exit 1; }
 
 PROPS="$ANDROID_DIR/gradle.properties"
+# 版本号与上游 HyperIsland 保持一致（appVersionName / appVersionCode 不在这里动），
+# 自己的迭代只递增 forkPatch，App 关于页显示成 3.3.7(2026120701) · fork N。
 if [[ "${BUMP:-0}" == "1" ]]; then
-    code=$(grep -oP '(?<=^appVersionCode=)\d+' "$PROPS")
-    name=$(grep -oP '(?<=^appVersionName=).*' "$PROPS")
-    next_code=$((code + 1))
-    next_name=$(python3 - "$name" <<'PY'
-import re, sys
-name = sys.argv[1]
-m = re.match(r"^(.*)-mimo\.(\d+)$", name)
-print(f"{m.group(1)}-mimo.{int(m.group(2)) + 1}" if m else f"{name}-mimo.1")
-PY
-)
-    sed -i "s/^appVersionCode=.*/appVersionCode=$next_code/" "$PROPS"
-    sed -i "s/^appVersionName=.*/appVersionName=$next_name/" "$PROPS"
-    echo "版本号 -> $next_name ($next_code)"
+    patch=$(grep -oP '(?<=^forkPatch=)\d+' "$PROPS" 2>/dev/null || true)
+    patch=${patch:-0}
+    next_patch=$((patch + 1))
+    if grep -q '^forkPatch=' "$PROPS"; then
+        sed -i "s/^forkPatch=.*/forkPatch=$next_patch/" "$PROPS"
+    else
+        printf 'forkPatch=%s\n' "$next_patch" >> "$PROPS"
+    fi
+    echo "补丁级别 -> fork$next_patch"
+    grep -E '^appVersion(Name|Code)=' "$PROPS" | sed 's/^/  版本号（跟随上游）：/'
 fi
 
 "$GRADLE_BIN" -p "$ANDROID_DIR" --no-daemon \

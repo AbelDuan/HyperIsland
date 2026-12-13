@@ -337,7 +337,8 @@ private fun AboutHero(
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})",
+                text = "${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})" +
+                    if (BuildConfig.FORK_PATCH > 0) " · fork${BuildConfig.FORK_PATCH}" else "",
                 fontSize = 15.sp,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )

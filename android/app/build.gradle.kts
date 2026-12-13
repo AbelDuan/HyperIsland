@@ -8,6 +8,8 @@ val buildTime = providers.gradleProperty("buildTime")
 val appVersionName = providers.gradleProperty("appVersionName").get()
 val appVersionCode = providers.gradleProperty("appVersionCode").map(String::toInt).get()
 val nativeTapBuild = providers.gradleProperty("nativeTapBuild").getOrElse("")
+// 本 fork 的补丁级别：版本号与上游一致，靠这个数区分自己的迭代
+val forkPatch = providers.gradleProperty("forkPatch").map(String::toInt).getOrElse(0)
 require(nativeTapBuild.isEmpty() || nativeTapBuild.matches(Regex("[0-9a-f]{64}"))) {
     "nativeTapBuild must be the source_sha256 from the HyperSpectrum native build manifest"
 }
@@ -98,6 +100,7 @@ android {
         targetSdk = 37
         versionCode = appVersionCode
         versionName = appVersionName
+        buildConfigField("int", "FORK_PATCH", forkPatch.toString())
         buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
         buildConfigField("String", "NATIVE_TAP_BUILD", "\"$nativeTapBuild\"")
 
