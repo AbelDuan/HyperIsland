@@ -114,6 +114,10 @@
             android:name=".mimo.MiMoBrokerProvider"
             android:authorities="io.github.hyperisland.mimo"
             android:exported="true"
-            android:enabled="true" />
+            android:enabled="true"
+            android:grantUriPermissions="false">
+            <!-- 仅用于给 com.xiaomi.aiservice 授权可见性，见 MiMoProtocol.VISIBILITY_URI -->
+            <grant-uri-permission android:path="/_mimo_visibility" />
+        </provider>
     </application>
 </manifest>

@@ -143,4 +143,4 @@ SuperIsland 更新时，重取这些路径并覆盖本地同名文件，然后�
 | 解锁后岛不收 | `pref_face_unlock_island_native_collapse`（进桌面后 / 出结果后）与保留时长 |
 | 模块整体没注入 | `pm path` 与 `modules_config.db` 的 `apk_path` 是否一致（见 MAINTAINING-FORK.md） |
 | SystemUI 启动报 `HyperIsland[Performance] init failed` | 包加载回调被重入、`defaultClassLoader` 为 null，见上文「已知坑」；`3.3.7-mimo.10` 起已修 |
-| `MiMoWorker: Unknown authority io.github.hyperisland.mimo` | 已在 3.3.8 fork17 修复：包可见性过滤导致 aiservice 访问不到模块 provider，注册改为 broker bindService + worker hook `LLMManagerService.onBind`（详见 `MIMO_LOCAL_ENGINE.md`） |
+| `MiMoWorker: Unknown authority io.github.hyperisland.mimo` | 已在 3.3.8 fork17 修复：包可见性过滤导致 aiservice 访问不到模块 provider，改用 grantUriPermission 解除包可见性 + 队列 claim/complete 领取（详见 `MIMO_LOCAL_ENGINE.md`） |

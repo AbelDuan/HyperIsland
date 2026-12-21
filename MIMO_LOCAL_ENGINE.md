@@ -58,22 +58,20 @@ SystemUI 进程（Hook）
   - `HyperIsland[MiMoWorker]`：`worker installed` / `LLMKit reflected` / `model ready (cold|warm)`；
   - `HyperIsland[MiMoBroker]`：`worker attached`；
   - 失败时会打印 `job failed — <类型>: <信息>`（如 `init-failed:status=7,code=-1`）。
-- AI 服务进程没起来时，broker 会绑定一次 `LLMManagerService` 把进程拉起，再等 worker 注册（最多 5 s）。
-- 通信方向（3.3.8 fork17 起）：broker（模块 App）每次发任务前 `bindService(LLMManagerService)`，
-  Intent 的 `KEY_REPLY` 里带 broker 的 `Messenger`；注入在 aiservice 的 worker hook 了
-  `LLMManagerService.onBind(Intent)`，拿到通道后用 `MSG_ATTACH_ACK` 的 `Message.replyTo`
-  把 worker 的 `Messenger` 回给 broker。worker 不再反向连 broker。
-  - 不能走 ContentProvider：Android 11+ 包可见性过滤让 `com.xiaomi.aiservice`（`<queries>`
-    只有自家与 aicr）抛 `Unknown authority io.github.hyperisland.mimo`。
-  - 也不要让 worker 广播唤醒模块进程：MIUI 的 umms 会频繁回收空闲的模块进程，worker 主动连
-    会造成「进程被拉起→被杀→再拉起」的循环。
-  - 每次 bind 的 Intent 要带**唯一的 data URI**（`hyperisland-mimo://bind/<nanoTime>`）：
-    AMS 按 Intent filter key 缓存 IntentBindRecord，同 key 的旧记录（received=true、binder 已
-    随服务进程死亡变成 null）不会再次触发服务 onBind，broker 只会收到 onNullBinding。
-- broker 的 `generate` 遇到 worker 进程已死（旧 Messenger 的 `isBinderAlive` 可能仍是 true，
-  发送才抛 `DeadObjectException`）会清掉 `worker` 重新 `bindService` 并重发一次，对上层透明。
-- 建议把 `com.xiaomi.aiservice` 加电池白名单：`dumpsys deviceidle whitelist +com.xiaomi.aiservice`
-  （内存紧时 umms 会把 aiservice 和模块进程一起回收）。
+- 通信方式（3.3.8 fork25 起，参考 LocalAiNotif-For-HyperOS）：
+  - **队列 + 领取**：broker（模块 App）把请求入队；aiservice 里的 worker 用
+    `ContentResolver.call` 调 provider 的 `claim`（领取任务+租约 token）→ 推理 → `complete`。
+    不再用 Messenger 双向注册。
+  - **包可见性**：Android 11+ 过滤让 aiservice 解析不到模块 provider（`Unknown authority`）。
+    provider 的 `onCreate` 调 `grantUriPermission(com.xiaomi.aiservice, content://AUTHORITY/_mimo_visibility,
+    FLAG_GRANT_READ_URI_PERMISSION)`（manifest 里 `<grant-uri-permission android:path="/_mimo_visibility"/>`）后可见。
+  - **唤醒**：broker 需要 worker 时 `bindService(LLMManagerService)`（Intent data 每次唯一，
+    避免 AMS 复用 binder=null 的旧 IntentBindRecord 不再调 onBind）；worker hook `onBind(Intent)`
+    收到唤醒后在 20s 活跃窗口内轮询 `claim`（150ms 起、退避到 1.5s），空闲后停轮询避免拉起模块进程。
+  - **被杀恢复**：等待期间 broker 保持绑定 15s；worker 进程被 umms 杀 → `onServiceDisconnected`
+    把 RUNNING 任务退回 PENDING 并马上重新 bind 唤醒；另有 25s 租约兜底（过期可重领，旧 token 的 complete 被拒绝）。
+- broker 的 `generate` 在等待循环里每次 `Thread.sleep(40)` 检查任务状态/截止时间，超时返回 `timeout`。
+- 建议把 `com.xiaomi.aiservice` 加电池白名单：`dumpsys deviceidle whitelist +com.xiaomi.aiservice`。
 
 ## 已知限制
 

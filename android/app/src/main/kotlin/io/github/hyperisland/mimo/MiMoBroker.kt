@@ -9,67 +9,41 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.Message
-import android.os.Messenger
 import android.os.SystemClock
 import android.util.Log
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
+import java.util.ArrayDeque
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 模块 App 进程里的端侧模型桥：把 SystemUI 的请求排给 AI 服务进程里的 [MiMoWorker]。
+ * 模块 App 进程里的端侧模型任务队列：SystemUI 的 generate 入队并同步等待；
+ * 注入在 aiservice 的 [MiMoWorker] 通过 provider 的 claim/complete 领取并回填结果。
  *
- * 之所以要多这一层：真正能调用系统 LLMKit 的只有 `com.xiaomi.aiservice` 进程内（Xposed 注入），
- * 而 SystemUI 与它不同进程，中间需要一个中立的地方排队、超时和回传。
- *
- * 通道方向：broker 每次发任务前 `bindService(LLMManagerService)`，Intent 的
- * [MiMoProtocol.KEY_REPLY] 带 [replyMessenger]；注入在 aiservice 的 worker hook 了
- * `LLMManagerService.onBind(Intent)`，拿到 replyMessenger 后用 [MiMoProtocol.MSG_ATTACH_ACK]
- * 的 `Message.replyTo` 把自己的 worker Messenger 回给 broker。
- *
- * 不走 ContentProvider：Android 11+ 的包可见性过滤会让 aiservice 在 ContentResolver.call 时
- * 拿到 `Unknown authority io.github.hyperisland.mimo`。也没让 worker 主动去连 broker：
- * MIUI 的 umms 会频繁回收空闲的模块进程，worker 主动连（广播/绑服务）会让模块进程被反复拉起。
+ * 为什么是「队列 + 领取」而不是 Messenger 双向注册（参考 LocalAiNotif-For-HyperOS）：
+ *  - Android 11+ 包可见性过滤：aiservice 的 <queries> 里没有本模块，直接 ContentResolver.call
+ *    会抛 Unknown authority。provider 在 onCreate 里 grantUriPermission 给 aiservice 后可见。
+ *  - worker 进程会被 MIUI umms 随时杀掉：队列与租约（[MiMoProtocol.LEASE_MS]）让未完成的任务能被
+ *    重新领取；等待期间保持 bindService 绑定，进程被杀（onServiceDisconnected）就重新入队并再唤醒。
  */
 internal object MiMoBroker {
     private const val TAG = "HyperIsland[MiMoBroker]"
-    private const val ATTACH_WAIT_MS = 5_000L
-    private const val WAIT_STEP_MS = 50L
+    private const val WAIT_STEP_MS = 40L
+    /** worker 联系（claim/complete/workerStatus）的最长静默：超过即认为推理中进程被杀，重排队重唤醒。 */
+    private const val WORKER_SILENCE_MS = 2_500L
+    /** 任务 PENDING 超过这么久仍没人领取就重新 bind 唤醒（防止旧绑定在服务进程死后失效）。 */
+    private const val WAKE_RETRY_MS = 1_500L
 
-    private val handler = Handler(Looper.getMainLooper()) { message ->
-        when (message.what) {
-            MiMoProtocol.MSG_RESULT -> dispatchResult(message)
-            MiMoProtocol.MSG_STATE -> workerStage = message.data?.getString(MiMoProtocol.KEY_STAGE)
-            MiMoProtocol.MSG_ATTACH_ACK -> onWorkerBound(message)
-            else -> Log.w(TAG, "unknown message ${message.what}")
-        }
-        true
-    }
-    private val replyMessenger = Messenger(handler)
-    private val counter = AtomicLong()
+    private enum class State { PENDING, RUNNING, DONE, FAILED }
 
-    @Volatile
-    private var worker: Messenger? = null
+    private class Job(val id: String, val prompt: String, val maxTokens: Int, val temperature: Double) {
+        @Volatile
+        var state = State.PENDING
 
-    /** worker 自报的阶段：attached / llmkit / ready / error:...；null 表示从未注册。 */
-    @Volatile
-    private var workerStage: String? = null
+        @Volatile
+        var token: String? = null
 
-    @Volatile
-    private var bindFailure: String? = null
-
-    @Volatile
-    private var context: Context? = null
-
-    private val pending = ConcurrentHashMap<String, Pending>()
-
-    @Volatile
-    private var aiServiceRequested = false
-
-    private class Pending {
-        val latch = CountDownLatch(1)
+        @Volatile
+        var leaseUntil = 0L
 
         @Volatile
         var text: String? = null
@@ -78,33 +52,45 @@ internal object MiMoBroker {
         var error: String? = null
     }
 
+    private val lock = Any()
+    private val jobs = ArrayDeque<Job>()
+    private val counter = AtomicLong()
+    private val handler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var context: Context? = null
+
+    @Volatile
+    private var workerStage: String? = null
+
+    @Volatile
+    private var workerStageAt = 0L
+
+    @Volatile
+    private var bindFailure: String? = null
+
+    @Volatile
+    private var wakeConnection: ServiceConnection? = null
+
+    @Volatile
+    private var lastWorkerAt = 0L
+
     fun attachContext(value: Context?) {
-        if (value != null) {
-            context = value.applicationContext ?: value
-            Log.i(TAG, "context attached")
-        }
+        if (value != null) context = value.applicationContext ?: value
     }
 
-    /** worker 在 onBind 后回传自己的 Messenger（放在 `Message.replyTo`）。 */
-    private fun onWorkerBound(message: Message) {
-        val messenger = message.replyTo
-        if (messenger == null) {
-            Log.w(TAG, "attach ack without worker messenger")
-            return
-        }
-        worker = messenger
-        bindFailure = null
-        Log.i(TAG, "worker attached")
-    }
+    // ── SystemUI 侧入口 ──────────────────────────────────────────────────────
 
     fun state(): Bundle = Bundle().apply {
-        val alive = worker?.binder?.isBinderAlive == true
-        putBoolean(MiMoProtocol.KEY_READY, alive)
+        val age = SystemClock.elapsedRealtime() - workerStageAt
+        val fresh = workerStage != null && age in 0..STATE_FRESH_MS
+        putBoolean(MiMoProtocol.KEY_READY, fresh && workerStage == "ready")
         putString(
             MiMoProtocol.KEY_DETAIL,
             when {
-                alive -> workerStage ?: "attached"
-                bindFailure != null -> "bind-failed:${bindFailure}"
+                fresh -> workerStage
+                bindFailure != null -> "bind-failed:$bindFailure"
+                workerStage != null -> "stale:$workerStage"
                 else -> "worker-not-attached"
             },
         )
@@ -116,125 +102,193 @@ internal object MiMoBroker {
         val maxTokens = MiMoProtocol.clampTokens(extras?.getInt(MiMoProtocol.KEY_MAX_TOKENS, 64) ?: 64)
         val temperature = extras?.getDouble(MiMoProtocol.KEY_TEMPERATURE, 0.1) ?: 0.1
         val timeout = MiMoProtocol.clampTimeout(
-            (extras?.getLong(MiMoProtocol.KEY_TIMEOUT_MS, MiMoProtocol.DEFAULT_TIMEOUT_MS)
-                ?: MiMoProtocol.DEFAULT_TIMEOUT_MS),
+            extras?.getLong(MiMoProtocol.KEY_TIMEOUT_MS, MiMoProtocol.DEFAULT_TIMEOUT_MS)
+                ?: MiMoProtocol.DEFAULT_TIMEOUT_MS,
         )
         val deadline = SystemClock.elapsedRealtime() + timeout
-        var lastFailure = "worker-not-attached"
+        if (context == null) return failure("context-unavailable")
 
-        // worker 进程被系统回收时旧 Messenger 的 isBinderAlive 可能还是 true，直到真正
-        // 发消息才抛 DeadObjectException；此时清掉 worker 重新 bind 一次并重发。
-        repeat(2) {
-            val target = awaitWorker(deadline)
-                ?: return failure(
-                    if (bindFailure != null) "bind-failed:${bindFailure}" else "worker-not-attached",
+        val job = Job("mimo-" + counter.incrementAndGet(), prompt, maxTokens, temperature)
+        synchronized(lock) { jobs.addLast(job) }
+        var lastWakeAt = 0L
+        try {
+            while (true) {
+                when (job.state) {
+                    State.DONE -> return success(job.text.orEmpty())
+                    State.FAILED -> return failure(job.error ?: "worker-error")
+                    else -> Unit
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (now >= deadline) return failure("timeout")
+                val stateNow: State
+                synchronized(lock) {
+                    // worker 静默（推理中进程被 umms 杀，且 onNullBinding 绑定收不到断连回调）
+                    // 或租约过期 → 退回 PENDING 让重新唤醒的 worker 再领取。
+                    if (job.state == State.RUNNING &&
+                        (now - lastWorkerAt > WORKER_SILENCE_MS || now > job.leaseUntil)
+                    ) {
+                        job.state = State.PENDING
+                        job.token = null
+                    }
+                    stateNow = job.state
+                }
+                // PENDING 超过 WAKE_RETRY_MS 还没人领取 → 丢弃旧绑定重新 bind 唤醒
+                if (stateNow == State.PENDING && now - lastWakeAt > WAKE_RETRY_MS) {
+                    dropWake()
+                    ensureWake()
+                    lastWakeAt = now
+                }
+                runCatching { Thread.sleep(WAIT_STEP_MS) }
+            }
+        } finally {
+            synchronized(lock) { jobs.remove(job) }
+            scheduleReleaseWake()
+        }
+    }
+
+    /** 释放当前唤醒绑定（之后再 ensureWake 会以新的唯一 data 重新 bind，触发一次 onBind）。 */
+    private fun dropWake() {
+        val ctx = context ?: return
+        val connection: ServiceConnection?
+        synchronized(lock) {
+            connection = wakeConnection
+            wakeConnection = null
+        }
+        if (connection != null) runCatching { ctx.unbindService(connection) }
+    }
+
+    // ── worker 侧入口（由 MiMoBrokerProvider.call 转发）──────────────────────
+
+    /** 领取下一个可执行任务：PENDING，或 RUNNING 但租约已过期。 */
+    fun claim(extras: Bundle?): Bundle? {
+        lastWorkerAt = SystemClock.elapsedRealtime()
+        extras?.getString(MiMoProtocol.KEY_STAGE)?.let(::recordStage)
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            val job = jobs.firstOrNull {
+                it.state == State.PENDING || (it.state == State.RUNNING && now > it.leaseUntil)
+            } ?: return null
+            val token = UUID.randomUUID().toString()
+            job.state = State.RUNNING
+            job.token = token
+            job.leaseUntil = now + MiMoProtocol.LEASE_MS
+            return Bundle().apply {
+                putString(MiMoProtocol.KEY_ID, job.id)
+                putString(MiMoProtocol.KEY_TOKEN, token)
+                putString(MiMoProtocol.KEY_PROMPT, job.prompt)
+                putInt(MiMoProtocol.KEY_MAX_TOKENS, job.maxTokens)
+                putDouble(MiMoProtocol.KEY_TEMPERATURE, job.temperature)
+            }
+        }
+    }
+
+    /** worker 提交结果；KEY_ID + KEY_TOKEN 必须与当前租约一致（过期后旧 worker 的结果被丢弃）。 */
+    fun complete(extras: Bundle?): Bundle {
+        lastWorkerAt = SystemClock.elapsedRealtime()
+        val id = extras?.getString(MiMoProtocol.KEY_ID) ?: return failure("missing-id")
+        val token = extras?.getString(MiMoProtocol.KEY_TOKEN).orEmpty()
+        synchronized(lock) {
+            val job = jobs.firstOrNull { it.id == id } ?: return failure("unknown-job")
+            if (job.state != State.RUNNING || job.token != token) return failure("lease-lost")
+            if (extras.getBoolean(MiMoProtocol.KEY_OK, false)) {
+                job.text = extras.getString(MiMoProtocol.KEY_TEXT).orEmpty()
+                job.state = State.DONE
+            } else {
+                job.error = extras.getString(MiMoProtocol.KEY_ERROR).orEmpty().ifEmpty { "worker-error" }
+                job.state = State.FAILED
+            }
+            return Bundle().apply { putBoolean(MiMoProtocol.KEY_OK, true) }
+        }
+    }
+
+    fun workerStatus(extras: Bundle?): Bundle {
+        lastWorkerAt = SystemClock.elapsedRealtime()
+        extras?.getString(MiMoProtocol.KEY_STAGE)?.let(::recordStage)
+        return Bundle().apply { putBoolean(MiMoProtocol.KEY_OK, true) }
+    }
+
+    private fun recordStage(stage: String) {
+        workerStage = stage
+        workerStageAt = SystemClock.elapsedRealtime()
+        Log.i(TAG, "worker stage: $stage")
+    }
+
+    // ── 唤醒 worker（bindService 拉起 aiservice 并保持一段时间绑定）────────────
+
+    private fun ensureWake() {
+        val ctx = context ?: return
+        synchronized(lock) {
+            if (wakeConnection != null) return
+            val connection = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                    Log.i(TAG, "aiservice bound")
+                    if (service == null) Log.w(TAG, "aiservice returned null binder")
+                }
+
+                override fun onServiceDisconnected(name: ComponentName?) {
+                    val self = this
+                    Log.w(TAG, "aiservice disconnected; requeue running jobs")
+                    synchronized(lock) {
+                        for (job in jobs) {
+                            if (job.state == State.RUNNING) {
+                                job.state = State.PENDING
+                                job.token = null
+                            }
+                        }
+                        if (wakeConnection === self) {
+                            runCatching { ctx.unbindService(self) }
+                            wakeConnection = null
+                        }
+                    }
+                }
+
+                override fun onNullBinding(name: ComponentName?) {
+                    // LLMManagerService.onBind 原生返回 null；onBind 调用本身已经唤醒 worker
+                    Log.i(TAG, "aiservice onNullBinding (expected)")
+                }
+            }
+            val intent = Intent("com.xiaomi.aiservice.LLM_MANAGER").apply {
+                component = ComponentName(
+                    MiMoProtocol.AI_SERVICE_PACKAGE,
+                    "com.xiaomi.aiservice.llmmanager.LLMManagerService",
                 )
-            val id = "mimo-" + counter.incrementAndGet()
-            val slot = Pending()
-            pending[id] = slot
-            val job = Bundle().apply {
-                putString(MiMoProtocol.KEY_ID, id)
-                putString(MiMoProtocol.KEY_PROMPT, prompt)
-                putInt(MiMoProtocol.KEY_MAX_TOKENS, maxTokens)
-                putDouble(MiMoProtocol.KEY_TEMPERATURE, temperature)
+                // 唯一 data：AMS 按 Intent.filterEquals 缓存 IntentBindRecord，同 key 的旧记录
+                // （binder=null 且 received=true）不会再调服务 onBind，worker 就收不到唤醒。
+                data = Uri.parse("hyperisland-mimo://bind/${SystemClock.elapsedRealtimeNanos()}")
             }
-            val message = Message.obtain(null, MiMoProtocol.MSG_JOB).apply { data = job }
-            val remaining = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
-            try {
-                target.send(message)
-                val delivered = slot.latch.await(remaining, TimeUnit.MILLISECONDS)
-                pending.remove(id)
-                if (!delivered) return failure("timeout")
-                slot.error?.let { return failure(it) }
-                return success(slot.text.orEmpty())
-            } catch (t: Throwable) {
-                pending.remove(id)
-                worker = null
-                aiServiceRequested = false
-                lastFailure = "ipc-failed:${t.javaClass.simpleName}"
+            val bound = runCatching { ctx.bindService(intent, connection, Context.BIND_AUTO_CREATE) }
+                .getOrElse {
+                    bindFailure = it.javaClass.simpleName
+                    Log.w(TAG, "bind aiservice failed: ${it.javaClass.simpleName}")
+                    false
+                }
+            if (bound) {
+                bindFailure = null
+                wakeConnection = connection
+            } else {
+                if (bindFailure == null) bindFailure = "bind-returned-false"
+                Log.w(TAG, "bind aiservice returned false")
             }
-        }
-        return failure(lastFailure)
-    }
-
-    /**
-     * 等 worker 注册：先 `bindService` 拉起（或连上）aiservice 的 LLMManagerService，
-     * worker 的 onBind hook 会把回复通道收到并把 worker Messenger 回给 [onWorkerBound]。
-     */
-    private fun awaitWorker(overallDeadline: Long): Messenger? {
-        worker?.takeIf { it.binder.isBinderAlive }?.let { return it }
-        Log.i(TAG, "await worker (not attached)")
-        // 上一轮绑定的服务可能已被系统回收；每次等待都允许重新 bind
-        aiServiceRequested = false
-        requestAiServiceStart()
-        val attachDeadline = minOf(overallDeadline, SystemClock.elapsedRealtime() + ATTACH_WAIT_MS)
-        while (true) {
-            worker?.takeIf { it.binder.isBinderAlive }?.let { return it }
-            val remaining = attachDeadline - SystemClock.elapsedRealtime()
-            if (remaining <= 0L) return null
-            runCatching { Thread.sleep(minOf(WAIT_STEP_MS, remaining)) }
         }
     }
 
-    /** AI 服务进程没起来时 Hook 不会加载；bind 一次把服务进程拉起，并把回复通道交给 worker。 */
-    private fun requestAiServiceStart() {
-        if (aiServiceRequested) {
-            Log.i(TAG, "bind skipped: already requested")
-            return
-        }
-        val ctx = context
-        if (ctx == null) {
-            Log.w(TAG, "bind skipped: context is null")
-            return
-        }
-        aiServiceRequested = true
-        // 每次 bind 用不同的 data 生成新的 Intent filter key：AMS 对同一个 key 复用旧的
-        // IntentBindRecord（received=true、binder 可能已随服务进程死亡变 null），不会再调
-        // 服务 onBind，worker 就拿不到这次的回传通道（onNullBinding）。
-        val intent = Intent("com.xiaomi.aiservice.LLM_MANAGER").apply {
-            component = ComponentName(
-                MiMoProtocol.AI_SERVICE_PACKAGE,
-                "com.xiaomi.aiservice.llmmanager.LLMManagerService",
-            )
-            data = Uri.parse("hyperisland-mimo://bind/${SystemClock.elapsedRealtimeNanos()}")
-            putExtra(MiMoProtocol.KEY_REPLY, replyMessenger)
-        }
-        val connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                Log.i(TAG, "aiservice bound")
-                runCatching { ctx.unbindService(this) }
-            }
-
-            override fun onServiceDisconnected(name: ComponentName?) = Unit
-
-            override fun onNullBinding(name: ComponentName?) {
-                Log.w(TAG, "aiservice returned null binder")
-                runCatching { ctx.unbindService(this) }
-            }
-        }
-        val bound = runCatching { ctx.bindService(intent, connection, Context.BIND_AUTO_CREATE) }
-            .getOrElse {
-                bindFailure = it.javaClass.simpleName
-                Log.w(TAG, "bind aiservice failed: ${it.javaClass.simpleName}")
-                false
-            }
-        if (!bound) {
-            if (bindFailure == null) bindFailure = "bind-returned-false"
-            Log.w(TAG, "bind aiservice returned false")
-            aiServiceRequested = false
-        }
+    /** 没有待处理/运行中的任务时（延迟 15s）释放唤醒绑定，避免长期占着 aiservice。 */
+    private fun scheduleReleaseWake() {
+        handler.removeCallbacks(releaseWakeTask)
+        handler.postDelayed(releaseWakeTask, MiMoProtocol.WAKE_HOLD_MS)
     }
 
-    fun dispatchResult(message: Message) {
-        val data = message.data ?: return
-        val id = data.getString(MiMoProtocol.KEY_ID) ?: return
-        val slot = pending[id] ?: return
-        if (data.getBoolean(MiMoProtocol.KEY_OK, false)) {
-            slot.text = data.getString(MiMoProtocol.KEY_TEXT).orEmpty()
-        } else {
-            slot.error = data.getString(MiMoProtocol.KEY_ERROR).orEmpty().ifEmpty { "worker-error" }
+    private val releaseWakeTask = Runnable {
+        val ctx = context ?: return@Runnable
+        synchronized(lock) {
+            val active = jobs.any { it.state == State.PENDING || it.state == State.RUNNING }
+            val connection = wakeConnection
+            if (!active && connection != null) {
+                runCatching { ctx.unbindService(connection) }
+                wakeConnection = null
+                Log.i(TAG, "wake binding released")
+            }
         }
-        slot.latch.countDown()
     }
 
     private fun success(text: String): Bundle = Bundle().apply {
@@ -246,4 +300,6 @@ internal object MiMoBroker {
         putBoolean(MiMoProtocol.KEY_OK, false)
         putString(MiMoProtocol.KEY_ERROR, reason)
     }
+
+    private const val STATE_FRESH_MS = 60_000L
 }

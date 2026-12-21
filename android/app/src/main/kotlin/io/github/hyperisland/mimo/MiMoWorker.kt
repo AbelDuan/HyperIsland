@@ -2,12 +2,11 @@ package io.github.hyperisland.mimo
 
 import android.app.Application
 import android.content.Context
-import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
-import android.os.Message
-import android.os.Messenger
+import android.os.SystemClock
 import android.util.Log
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Proxy
@@ -18,19 +17,12 @@ import java.util.concurrent.TimeUnit
 /**
  * 注入到 `com.xiaomi.aiservice` 主进程的端侧模型 worker。
  *
- * 小米 AI 服务把端侧 MiMo 封装在 `com.xiaomi.taiyi.sdk.llm.api.LLMKit` 里，只对系统应用开放
- * （服务端还要校验 appCode），所以在 AI 服务进程内侧直接反射调用是唯一不需要系统签名/密钥的方式：
- *
- * ```
- * LLMKit(context).init(build(AIHost(api), TaskProtocol("init")))
- * LLMKit(context).postChat(ChatRequest(api, [Message("user", text)], null, temp, maxTokens, true, false), cb, settings)
- * ```
- *
- * 任务通过 [MiMoBrokerProvider] 转发：broker（模块 App）每次发任务前 `bindService`
- * `LLMManagerService` 并把回传通道放进 Intent 的 [MiMoProtocol.KEY_REPLY]；worker hook
- * `onBind(Intent)` 拿到回传通道，再把自己的 [Messenger] 用 `MSG_ATTACH_ACK` 回给 broker。
- * 不走 ContentResolver：Android 11+ 的包可见性过滤会让 aiservice 拿不到模块 provider 的
- * authority（`Unknown authority io.github.hyperisland.mimo`）。
+ * 与 broker 的通道参考 LocalAiNotif-For-HyperOS 的做法：
+ *  - broker 的 provider 在 onCreate 里 grantUriPermission 让 aiservice 可见（包可见性过滤），
+ *    worker 因此可以用 ContentResolver.call 到 `content://io.github.hyperisland.mimo` 主动 claim/complete；
+ *  - 任务是一张待领取队列：broker 入队后 bindService(LLMManagerService) 唤醒本进程并保持绑定一段时间；
+ *    这里 hook onBind(Intent) 收到唤醒 → 轮询 claim → 推理 → complete，不需要双向 Messenger；
+ *  - 模型初始化/推理仍旧反射 [LLMKit]（见下面 ensureKit/initModel/generate）。
  *
  * 本类不得引用 Compose / 模块界面相关的任何类，避免在 AI 服务进程触发无关初始化。
  */
@@ -42,6 +34,10 @@ object MiMoWorker {
     private const val INIT_TIMEOUT_MS = 30_000L
     private const val CHAT_TIMEOUT_MS = 90_000L
     private const val LLM_SERVICE_CLASS = "com.xiaomi.aiservice.llmmanager.LLMManagerService"
+    private const val ACTIVE_WINDOW_MS = 20_000L
+    private const val POLL_MIN_MS = 150L
+    private const val POLL_MAX_MS = 1_500L
+    private const val BUSY_HEARTBEAT_MS = 600L
 
     @Volatile
     private var started = false
@@ -50,8 +46,6 @@ object MiMoWorker {
     private var handler: Handler? = null
     @Volatile
     private var appContext: Context? = null
-    private var broker: Messenger? = null
-    private var replyTo: Messenger? = null
     private val inference = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "HyperIsland-MiMo-Infer").apply { isDaemon = true }
     }
@@ -64,8 +58,13 @@ object MiMoWorker {
     @Volatile
     private var status = "starting"
 
-    @Volatile
-    private var lastError: String? = null
+    /** 唤醒后的活跃窗口结束时刻；窗口内才轮询 claim，空闲后不再去碰 provider 以免拉起模块进程。 */
+    private var activeUntil = 0L
+    private var pollScheduled = false
+    private var pollDelayMs = POLL_MIN_MS
+    private var busy = false
+
+    private val pollTask = Runnable { poll() }
 
     fun install(module: XposedModule, classLoader: ClassLoader) {
         val process = runCatching { Application.getProcessName() }.getOrNull()
@@ -79,39 +78,13 @@ object MiMoWorker {
         }
         loader = classLoader
         val thread = HandlerThread("HyperIsland-MiMo").apply { start() }
-        handler = Handler(thread.looper) { message ->
-            when (message.what) {
-                MiMoProtocol.MSG_JOB -> onJob(message)
-                else -> Log.w(TAG, "unexpected message ${message.what}")
-            }
-            true
-        }
-        broker = Messenger(handler)
+        handler = Handler(thread.looper)
         Log.i(TAG, "worker installed in AIService process")
         handler?.post { awaitContext() }
         hookLlmServiceBind(module, classLoader)
     }
 
-    // ── 与 provider 的桥 ──────────────────────────────────────────────────────
-
-    private fun awaitContext() {
-        val context = currentApplication()
-        if (context == null) {
-            handler?.postDelayed({ awaitContext() }, 500L)
-            return
-        }
-        appContext = context.applicationContext ?: context
-    }
-
-    /**
-     * broker 每次 `generate` 都会 `bindService(LLMManagerService)`，Intent 里带
-     * [MiMoProtocol.KEY_REPLY]（broker 的 Messenger）。hook `onBind(Intent)` 在服务端读到它，
-     * worker 就有了回传通道；再把 worker 自己的 Messenger 放进 `MSG_ATTACH_ACK` 的
-     * `Message.replyTo` 回给 broker。这样「broker 启动 → worker 启动」方向与系统拉起服务的
-     * 生命周期一致，不会出现 worker 反向广播反复唤醒被杀掉的模块进程。
-     *
-     * 反射点：`com.xiaomi.aiservice.llmmanager.LLMManagerService#onBind(Intent)`。
-     */
+    /** broker 入队后会 bindService(LLMManagerService)：onBind 被调用就代表“可能来活了”，立刻去 claim。 */
     private fun hookLlmServiceBind(module: XposedModule, classLoader: ClassLoader) {
         runCatching {
             val service = Class.forName(LLM_SERVICE_CLASS, false, classLoader)
@@ -120,10 +93,7 @@ object MiMoWorker {
             } ?: throw NoSuchMethodException("$LLM_SERVICE_CLASS.onBind(Intent)")
             onBind.isAccessible = true
             module.hook(onBind).intercept { chain ->
-                val intent = chain.args.getOrNull(0) as? Intent
-                @Suppress("DEPRECATION")
-                val channel = intent?.getParcelableExtra(MiMoProtocol.KEY_REPLY) as? Messenger
-                if (channel != null) onBrokerBind(channel)
+                wake()
                 chain.proceed()
             }
             Log.i(TAG, "LLMManagerService.onBind hooked")
@@ -132,28 +102,102 @@ object MiMoWorker {
         }
     }
 
-    /** 在 onBind 线程上调用：只记录通道，ack 与状态上报丢给 worker 线程。 */
-    private fun onBrokerBind(channel: Messenger) {
-        replyTo = channel
-        val messenger = broker
-        val stage = when {
-            initialized -> "ready"
-            kit != null -> "llmkit"
-            else -> "installed"
-        }
-        status = stage
-        Log.i(TAG, "broker bound")
+    private fun wake() {
         handler?.post {
-            if (messenger != null) {
-                val ack = Message.obtain(null, MiMoProtocol.MSG_ATTACH_ACK).apply { replyTo = messenger }
-                runCatching { channel.send(ack) }
-                    .onFailure { Log.w(TAG, "attach ack failed: ${it.javaClass.simpleName}") }
-            }
-            report(stage)
+            activeUntil = SystemClock.elapsedRealtime() + ACTIVE_WINDOW_MS
+            pollDelayMs = POLL_MIN_MS
+            schedulePoll(0L)
         }
     }
 
-    /** 进程刚起来时 Application 可能还没创建（onPackageLoaded 早于 Application.onCreate），等它就绪。 */
+    private fun schedulePoll(delayMs: Long) {
+        if (pollScheduled) return
+        val h = handler ?: return
+        pollScheduled = true
+        h.postDelayed(pollTask, delayMs)
+    }
+
+    private fun poll() {
+        pollScheduled = false
+        val h = handler ?: return
+        val ctx = appContext
+        if (ctx == null) {
+            schedulePoll(250L)
+            return
+        }
+        if (busy) {
+            // 推理进行中：继续给 broker 心跳，让它知道 worker 还活着（没被 umms 杀），
+            // 否则 broker 会在静默 2.5s 后把任务重新排队并重新唤醒。
+            brokerCall(ctx, MiMoProtocol.METHOD_WORKER_STATUS, Bundle().apply {
+                putString(MiMoProtocol.KEY_STAGE, status)
+            })
+            schedulePoll(BUSY_HEARTBEAT_MS)
+            return
+        }
+        if (SystemClock.elapsedRealtime() > activeUntil) return
+        val claimed = brokerCall(ctx, MiMoProtocol.METHOD_CLAIM, Bundle().apply {
+            putString(MiMoProtocol.KEY_STAGE, status)
+        })
+        val id = claimed?.getString(MiMoProtocol.KEY_ID)
+        if (claimed == null || id == null) {
+            pollDelayMs = (pollDelayMs * 2).coerceAtMost(POLL_MAX_MS)
+            schedulePoll(pollDelayMs)
+            return
+        }
+        val token = claimed.getString(MiMoProtocol.KEY_TOKEN).orEmpty()
+        val prompt = claimed.getString(MiMoProtocol.KEY_PROMPT).orEmpty()
+        val maxTokens = claimed.getInt(MiMoProtocol.KEY_MAX_TOKENS, 64)
+        val temperature = claimed.getDouble(MiMoProtocol.KEY_TEMPERATURE, 0.1)
+        busy = true
+        inference.execute {
+            val result = runCatching {
+                awaitAppContext()
+                ensureKit()
+                if (!initialized) initModel()
+                generate(prompt, maxTokens, temperature)
+            }
+            val extras = Bundle().apply {
+                putString(MiMoProtocol.KEY_ID, id)
+                putString(MiMoProtocol.KEY_TOKEN, token)
+                putBoolean(MiMoProtocol.KEY_OK, result.isSuccess)
+                if (result.isSuccess) {
+                    putString(MiMoProtocol.KEY_TEXT, result.getOrNull().orEmpty())
+                } else {
+                    val reason = describe(result.exceptionOrNull())
+                    putString(MiMoProtocol.KEY_ERROR, reason)
+                    report("error:$reason")
+                }
+            }
+            val done = brokerCall(ctx, MiMoProtocol.METHOD_COMPLETE, extras)
+            if (done?.getBoolean(MiMoProtocol.KEY_OK) != true) {
+                Log.w(TAG, "complete rejected for $id: ${done?.getString(MiMoProtocol.KEY_ERROR)}")
+            }
+            busy = false
+            h.post {
+                activeUntil = SystemClock.elapsedRealtime() + ACTIVE_WINDOW_MS
+                pollDelayMs = POLL_MIN_MS
+                schedulePoll(0L)
+            }
+        }
+    }
+
+    private fun brokerCall(context: Context, method: String, extras: Bundle): Bundle? = try {
+        context.contentResolver.call(Uri.parse(MiMoProtocol.URI), method, null, extras)
+    } catch (t: Throwable) {
+        Log.w(TAG, "broker call $method failed: ${t.javaClass.simpleName}: ${t.message}")
+        null
+    }
+
+    private fun awaitContext() {
+        val context = currentApplication()
+        if (context == null) {
+            handler?.postDelayed({ awaitContext() }, 200L)
+            return
+        }
+        appContext = context.applicationContext ?: context
+    }
+
+    /** 首次推理前确保 Application 已创建（onPackageLoaded 早于 Application.onCreate）。 */
     private fun awaitAppContext() {
         if (appContext != null) return
         var waited = 0L
@@ -173,62 +217,17 @@ object MiMoWorker {
         method.invoke(null) as? Context
     }.getOrNull()
 
-    private fun onJob(msg: Message) {
-        val data = msg.data ?: return
-        val id = data.getString(MiMoProtocol.KEY_ID) ?: return
-        val prompt = data.getString(MiMoProtocol.KEY_PROMPT).orEmpty()
-        val maxTokens = data.getInt(MiMoProtocol.KEY_MAX_TOKENS, 64)
-        val temperature = data.getDouble(MiMoProtocol.KEY_TEMPERATURE, 0.1).toFloat().toDouble()
-        inference.execute { runJob(id, prompt, maxTokens, temperature) }
-    }
-
-    private fun runJob(id: String, prompt: String, maxTokens: Int, temperature: Double) {
-        val handlerRef = handler ?: return
-        val result = runCatching {
-            awaitAppContext()
-            ensureKit()
-            if (!initialized) initModel()
-            generate(prompt, maxTokens, temperature)
-        }
-        val bundle = Bundle().apply {
-            putString(MiMoProtocol.KEY_ID, id)
-            putBoolean(MiMoProtocol.KEY_OK, result.isSuccess)
-            if (result.isSuccess) {
-                putString(MiMoProtocol.KEY_TEXT, result.getOrNull().orEmpty())
-            } else {
-                putString(MiMoProtocol.KEY_ERROR, describe(result.exceptionOrNull()))
-            }
-        }
-        if (result.isFailure) report("error:${describe(result.exceptionOrNull())}")
-        val message = Message.obtain(null, MiMoProtocol.MSG_RESULT).apply { data = bundle }
-        handlerRef.post {
-            val target = replyTo
-            if (target == null) {
-                Log.w(TAG, "no reply channel, dropping result $id")
-                return@post
-            }
-            try {
-                target.send(message)
-            } catch (t: Throwable) {
-                Log.w(TAG, "reply failed: ${t.javaClass.simpleName}")
-                // broker 重启后会重新 bindService 并把新通道带过来
-                if (replyTo === target) replyTo = null
-            }
-        }
-    }
-
     // ── 反射：小米 LLMKit ──────────────────────────────────────────────────────
 
+    /** 阶段上报给 broker（供设置页「状态」行显示）。 */
     private fun report(stage: String) {
-        val handlerRef = handler ?: return
-        val target = replyTo ?: return
-        val message = Message.obtain(null, MiMoProtocol.MSG_STATE).apply {
-            data = Bundle().apply { putString(MiMoProtocol.KEY_STAGE, stage) }
-        }
-        handlerRef.post {
-            runCatching { target.send(message) }
-                .onFailure { Log.w(TAG, "report($stage) failed: ${it.javaClass.simpleName}") }
-        }
+        status = stage
+        val ctx = appContext ?: return
+        runCatching {
+            brokerCall(ctx, MiMoProtocol.METHOD_WORKER_STATUS, Bundle().apply {
+                putString(MiMoProtocol.KEY_STAGE, stage)
+            })
+        }.onFailure { Log.w(TAG, "report($stage) failed: ${it.javaClass.simpleName}") }
     }
 
     private fun cls(name: String): Class<*> = Class.forName(name, true, loader)
@@ -425,7 +424,6 @@ object MiMoWorker {
     private fun describe(error: Throwable?): String {
         val root = generateSequence(error) { it.cause }.lastOrNull() ?: return "unknown"
         val message = "${root.javaClass.simpleName}: ${root.message.orEmpty()}".trim()
-        lastError = message
         status = "error"
         Log.w(TAG, "job failed — $message")
         return message

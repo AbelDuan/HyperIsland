@@ -105,18 +105,20 @@ HyperIsland[MiMoWorker]: Chat terminal … chars>0
 | `error:ClassNotFoundException / NoSuchMethod` | 系统 SDK | 同上，重新反编译 aiservice 核对 |
 | `timeout` | 会话层 | worker 收到任务但没回；检查 `MSG_JOB` 分发与 reply 通道（本 fork 历史上踩过） |
 
-> 注册通道（2026-12-21 起，3.3.8 fork17+）：worker 与 broker 的连接**由 broker 发起**：
-> broker 的 `generate` 先 `bindService(LLMManagerService)`，Intent 的 `KEY_REPLY` 带
-> broker 的 `Messenger`；worker hook 了 `LLMManagerService.onBind(Intent)`，用
-> `MSG_ATTACH_ACK` 的 `Message.replyTo` 回传 worker 的 `Messenger`。
-> 不走 `ContentResolver.call`：Android 11+ 包可见性过滤会让 aiservice 抛
-> `Unknown authority io.github.hyperisland.mimo`。worker 也不反向广播连 broker——
-> MIUI `umms` 回收空闲模块进程后会造成反复拉起。worker 已死时 broker 会清掉 worker
-> 重 bind 并重试一次。4.2.19（2026-12-21）反射点与 4.2.17 相同，`ok=true,text=你好` 实测。
-> 新增反射点：`com.xiaomi.aiservice.llmmanager.LLMManagerService#onBind(Intent)`。
-> 注意每次 bind 的 Intent 必须带唯一 data URI（`hyperisland-mimo://bind/<nanoTime>`）：
-> 同一个 filter key 的 IntentBindRecord 会被 AMS 复用（binder=null 时只回调 onNullBinding，
-> 不再调服务 onBind），worker 就拿不到新的回传通道。
+> 通信方式（3.3.8 fork25 起，参考 LocalAiNotif-For-HyperOS）：
+> - broker 的 provider `onCreate` 调 `grantUriPermission("com.xiaomi.aiservice",
+>   "content://io.github.hyperisland.mimo/_mimo_visibility", FLAG_GRANT_READ_URI_PERMISSION)`
+>   （manifest `<grant-uri-permission android:path="/_mimo_visibility"/>`），解除 Android 11+
+>   包可见性过滤，aiservice 才能解析模块 provider。
+> - 任务队列在 broker 进程内（内存）。worker 通过 `ContentResolver.call` 的 `claim` / `complete`
+>   / `workerStatus` 领取与回填；租约 25s（`KEY_TOKEN`），旧 worker 的结果会被拒。
+> - 唤醒：broker `bindService(LLMManagerService)`，Intent 的 data 每次唯一
+>   （`hyperisland-mimo://bind/<nanoTime>`；同 filter key 会复用 binder=null 的旧 IntentBindRecord，
+>   只回调 onNullBinding 不再调 onBind）。worker hook `onBind(Intent)` 后 20s 内轮询 claim。
+> - worker 进程被杀（umms）：`onServiceDisconnected` 把 RUNNING 退回 PENDING 并重新 bind；
+>   broker 等待期间保持绑定 15s。
+> - 新增反射点：`com.xiaomi.aiservice.llmmanager.LLMManagerService#onBind(Intent)`。
+> - 4.2.19（2026-12-21）反射点与 4.2.17 相同。
 
 ## 5. aiservice 升级后的核对方式（当前基线 4.2.19）
 
