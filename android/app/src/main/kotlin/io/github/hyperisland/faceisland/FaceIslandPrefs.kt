@@ -47,9 +47,10 @@ class FaceIslandPrefs private constructor() : SharedPreferences {
         }
     }
 
+    /** 默认保留模块自带的解锁岛；只有面板显式选择 `native_super` 才启用本 fork 的磨砂超级岛。 */
     private fun nativeEngineEnabled(): Boolean =
         ConfigManager.getBoolean("pref_face_unlock_island", false) &&
-            ConfigManager.getString(KEY_ENGINE, ENGINE_NATIVE) != ENGINE_CLASSIC
+            ConfigManager.getString(KEY_ENGINE, ENGINE_CLASSIC) == ENGINE_NATIVE
 
     override fun getAll(): MutableMap<String, *> = mutableMapOf<String, Any>()
 

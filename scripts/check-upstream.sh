@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# 检查上游 1812z/HyperIsland 是否有新版本：只比版本号 + 包名，
-# 因为本 fork 的 appVersionName / appVersionCode 始终与上游保持一致。
+# 检查上游 1812z/HyperIsland 是否有新版本。
+#
+# 版本号策略：本 fork 的 appVersionName / appVersionCode 与上游「正式发布」的 APK 一致，
+# 自己的迭代只递增 android/gradle.properties 的 forkPatch 与 BuildConfig.FORK_PATCH。
+# 上游的正式版本以 GitHub Release 的 tag 为准（main 里的 gradle.properties 有时会滞后）。
 #
 # 用法：
-#   ./scripts/check-upstream.sh          # 只看结果
+#   ./scripts/check-upstream.sh          # 打印结果
 #   ./scripts/check-upstream.sh --json   # 输出机器可读结果（给 CI 用）
 set -euo pipefail
 
@@ -32,20 +35,18 @@ def token():
     return match.group(1) if match else None
 
 
-def fetch(url: str) -> str:
+def fetch(url: str, accept_json: bool = True) -> str:
     headers = {"User-Agent": "hyperisland-check-upstream"}
     pat = token()
     if pat and "api.github.com" in url:
         headers["Authorization"] = "Bearer " + pat
-    if pat and "raw.githubusercontent.com" in url:
-        # raw 走匿名即可，PAT 只用于 API 限量
-        pass
+        headers["Accept"] = "application/vnd.github+json"
     request = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(request, timeout=45) as response:
+    with urllib.request.urlopen(request, timeout=25) as response:
         return response.read().decode()
 
 
-def parse(text: str) -> dict:
+def parse_props(text: str) -> dict:
     out = {}
     for line in text.splitlines():
         match = re.match(r"^(appVersionName|appVersionCode)=(.+)$", line.strip())
@@ -57,58 +58,91 @@ def parse(text: str) -> dict:
 local_props = os.path.join(root, "android", "gradle.properties")
 with open(local_props, encoding="utf-8") as handle:
     local_text = handle.read()
-local = parse(local_text)
+local = parse_props(local_text)
 patch_match = re.search(r"^forkPatch=(\d+)$", local_text, re.M)
 local_patch = int(patch_match.group(1)) if patch_match else 0
-local_id = re.search(r'applicationId\s*=\s*"([^"]+)"', open(
-    os.path.join(root, "android", "app", "build.gradle.kts"), encoding="utf-8").read())
-local["applicationId"] = local_id.group(1) if local_id else None
+local_id_match = re.search(
+    r'applicationId\s*=\s*"([^"]+)"',
+    open(os.path.join(root, "android", "app", "build.gradle.kts"), encoding="utf-8").read(),
+)
+local_id = local_id_match.group(1) if local_id_match else None
 
-upstream_text = fetch(
-    f"https://raw.githubusercontent.com/{UPSTREAM}/main/android/gradle.properties")
-upstream = parse(upstream_text)
+# 上游正式发布版本：优先 GitHub Release（tag 即对外版本，如 v3.3.8）
+release_tag = None
+release_published = ""
+release_error = ""
+try:
+    releases = json.loads(fetch(f"https://api.github.com/repos/{UPSTREAM}/releases/latest"))
+    release_tag = releases.get("tag_name")
+    release_published = (releases.get("published_at") or "")[:10]
+except Exception as error:  # noqa: BLE001 - 网络失败时退回 main 版本
+    release_error = str(error)
 
-api = json.loads(fetch(f"https://api.github.com/repos/{UPSTREAM}/commits?per_page=1"))
-latest = api[0] if isinstance(api, list) and api else {}
-latest_sha = (latest.get("sha") or "")[:8]
-latest_msg = ((latest.get("commit") or {}).get("message") or "").splitlines()[0][:80]
-latest_date = ((latest.get("commit") or {}).get("committer") or {}).get("date", "")
+# 上游 main 的 gradle.properties（可能滞后于正式 release，只作参考）
+try:
+    upstream_props = parse_props(
+        fetch(f"https://raw.githubusercontent.com/{UPSTREAM}/main/android/gradle.properties")
+    )
+except Exception as error:  # noqa: BLE001
+    upstream_props = {}
+    release_error = (release_error + "; " + str(error)).strip("; ")
 
-local_code = int(local.get("appVersionCode", 0))
-upstream_code = int(upstream.get("appVersionCode", 0))
-behind = upstream_code > local_code
-same = upstream_code == local_code and local.get("appVersionName") == upstream.get("appVersionName")
+commit_head = ""
+commit_date = ""
+commit_message = ""
+try:
+    commits = json.loads(fetch(f"https://api.github.com/repos/{UPSTREAM}/commits?per_page=1"))
+    if commits:
+        commit_head = (commits[0].get("sha") or "")[:8]
+        commit_date = (commits[0].get("commit", {}).get("committer", {}).get("date") or "")[:19]
+        commit_message = ((commits[0].get("commit", {}).get("message") or "").splitlines() or [""])[0][:80]
+except Exception:  # noqa: BLE001
+    pass
+
+release_version = (release_tag or "").lstrip("v")
+local_name = local.get("appVersionName", "")
+in_sync = bool(release_version) and release_version == local_name
 
 result = {
-    "upstream": f"{UPSTREAM}",
+    "upstreamRepo": UPSTREAM,
     "local": {
-        "versionName": local.get("appVersionName"),
+        "versionName": local_name,
         "versionCode": local.get("appVersionCode"),
-        "applicationId": local.get("applicationId"),
+        "applicationId": local_id,
         "forkPatch": local_patch,
     },
-    "upstreamVersion": {
-        "versionName": upstream.get("appVersionName"),
-        "versionCode": upstream.get("appVersionCode"),
+    "upstreamRelease": {
+        "tag": release_tag,
+        "versionName": release_version or None,
+        "publishedAt": release_published,
     },
-    "upstreamHead": {"sha": latest_sha, "message": latest_msg, "date": latest_date},
-    "inSync": same,
-    "behind": behind,
+    "upstreamMain": {
+        "versionName": upstream_props.get("appVersionName"),
+        "versionCode": upstream_props.get("appVersionCode"),
+        "head": commit_head,
+        "headDate": commit_date,
+        "headMessage": commit_message,
+    },
+    "inSyncWithRelease": in_sync,
+    "releaseLookupError": release_error or None,
 }
 
 if as_json:
     print(json.dumps(result, ensure_ascii=False, indent=2))
     sys.exit(0)
 
-print(f"本地   {local.get('appVersionName')}({local.get('appVersionCode')}) · fork{local_patch}"
-      f" · {local.get('applicationId')}")
-print(f"上游   {upstream.get('appVersionName')}({upstream.get('appVersionCode')})")
-print(f"上游头 {latest_sha} {latest_date[:19]} {latest_msg}")
+print(f"本地  {local_name}({local.get('appVersionCode')}) · fork{local_patch} · {local_id}")
+print(f"上游  Release {release_tag or '未知'} ({release_published or '?'}) · "
+      f"main 源码 {upstream_props.get('appVersionName', '?')}({upstream_props.get('appVersionCode', '?')})")
+if commit_head:
+    print(f"上游头 {commit_head} {commit_date} {commit_message}")
+if release_error and not release_tag:
+    print(f"（读取 Release 失败：{release_error}）")
 print()
-if same:
-    print("已与上游同步：版本号完全一致，没有新版本需要合入。")
-elif behind:
-    print("上游有新版本：先 git merge upstream/main，再按 MAINTAINING-FORK.md 核对补丁点。")
+if in_sync:
+    print("已与上游 Release 版本号一致，没有新的正式版需要合入。")
+elif release_tag:
+    print(f"上游有新版本 {release_tag}：先同步上游 main 的代码，再按 MAINTAINING-FORK.md 核对补丁点。")
 else:
-    print("本地版本号高于上游（只可能出现在手动改过 gradle.properties 时），请与上游对齐。")
+    print("无法确认上游 Release 版本号；待网络恢复后重试。")
 PY

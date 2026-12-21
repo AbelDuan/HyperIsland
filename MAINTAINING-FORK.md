@@ -12,13 +12,16 @@
 
 ```bash
 ./scripts/check-upstream.sh
-# 本地   3.3.7(2026120701) · fork14 · io.github.hyperisland
-# 上游   3.3.7(2026120701)
+# 本地  3.3.8(2026121001) · fork15 · io.github.hyperisland
+# 上游  Release v3.3.8 (2026-12-17) · main 源码 3.3.7(2026120701)
 # 上游头 c7021115 2026-12-12T14:54:57 readme
-# 已与上游同步：版本号完全一致，没有新版本需要合入。
+# 已与上游 Release 版本号一致，没有新的正式版需要合入。
 ```
 
-- 关于页显示成 `3.3.7(2026120701) · fork14`（`BuildConfig.FORK_PATCH`）。
+- 上游的正式版本看 **GitHub Release 的 tag**（`v3.3.8` 的 APK 是 `versionName=3.3.8`、
+  `versionCode=2026121001`）；上游 `main` 的 `gradle.properties` 有时会滞后（3.3.7），
+  脚本同时显示两者，但以 Release tag 判定是否落后。
+- 关于页显示成 `3.3.8(2026121001) · fork15`（`BuildConfig.FORK_PATCH`）。
 - 出包时 `BUMP=1 ./scripts/build-fork.sh` 只把 `forkPatch` 加一，**不动** `appVersion*`。
 - 合入上游后，`appVersionName/Code` 跟着上游一起变，`forkPatch` 继续累加，两边互不影响。
 - 注意：把版本号降到上游值那一次安装，`versionCode` 比之前装的低，需要
@@ -152,6 +155,7 @@ strings -a classes.dex | grep mimo_lora_offline_xiaoai   # API 名是否还在
 | `3.3.7-mimo.8` | 2026-12-12 | 面板收缩为「磨砂超级岛」：呈现固定 `super_only`、材质固定 `light_frost`，移除中岛尺寸 / 材质 / 锁头 / 收起时机等调了没反应的项 |
 | `3.3.7-mimo.10` | 2026-12-12 | 修 `onPackageLoaded` 重入导致的 `init failed`（`defaultClassLoader` 为 null）；`HookRegistrar` 按类加载器加注册幂等 |
 | `3.3.7-mimo.14` | 2026-12-12 | 重入修复定稿；MiMo attach 失败日志带异常消息，便于定位。实机验证 `onInit failed` 计数 0 |
+| `3.3.8-fork15` | 2026-12-21 | 同步上游 3.3.8（代码基线 c7021115，与上游 main 一致）；版本号与上游 Release APK 对齐为 `3.3.8(2026121001)`；解锁岛新增「解锁岛样式」选项：默认保留模块原版，`磨砂超级岛（本 fork）` 为新增独立选项 |
 
 `3.3.7-mimo.14` 实机验证（同机）：
 
@@ -190,7 +194,7 @@ AI 模板的端侧分支、渲染器的空右栏处理，最后打印当前版�
 
 完整说明见 [FACE_ISLAND.md](FACE_ISLAND.md)。要点：
 
-- 两套引擎二选一：`pref_face_unlock_island_engine` = `native_super`（默认，视图级实现）或 `classic`（原通知 + 岛模板实现）。
+- 两套解锁岛在 panel 的「解锁岛样式」二选一：`pref_face_unlock_island_engine` = `classic`（**默认**，模块原版）或 `native_super`（本 fork 的磨砂超级岛，视图级实现）。
 - 原生引擎的代码在 `com.android.systemui.faceisland`、`miui.systemui.dynamicisland.faceisland`、
   `com.leon.superisland`（只取需要的几个类）以及 `io.github.hyperisland.faceisland` 适配层。
 - 面板只暴露**磨砂超级岛**：呈现方式固定 `super_only`、材质固定 `light_frost`，

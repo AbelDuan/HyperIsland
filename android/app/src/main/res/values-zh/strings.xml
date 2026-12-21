@@ -1515,10 +1515,10 @@
     <string name="ai_local_state_ready">worker 已就绪</string>
     <string name="ai_local_state_idle">未连接</string>
     <string name="ai_local_state_refresh">刷新状态</string>
-    <string name="ext_face_engine">解锁动画引擎</string>
-    <string name="ext_face_engine_summary">原生引擎直接在锁屏上绘制解锁动画</string>
-    <string name="ext_face_engine_native">原生超级岛（推荐）</string>
-    <string name="ext_face_engine_classic">经典通知岛</string>
+    <string name="ext_face_engine">解锁岛样式</string>
+    <string name="ext_face_engine_summary">默认保留模块自带的解锁岛，也可切换为本 fork 的磨砂超级岛</string>
+    <string name="ext_face_engine_native">磨砂超级岛（本 fork）</string>
+    <string name="ext_face_engine_classic">模块原版</string>
     <string name="ext_face_glyph">成功图案</string>
     <string name="ext_face_glyph_summary">人脸或指纹解锁成功后显示</string>
     <string name="ext_face_glyph_smile">笑脸</string>

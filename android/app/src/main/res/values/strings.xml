@@ -1509,10 +1509,10 @@
     <string name="ai_local_state_ready">worker ready</string>
     <string name="ai_local_state_idle">not connected</string>
     <string name="ai_local_state_refresh">Refresh status</string>
-    <string name="ext_face_engine">Unlock animation engine</string>
-    <string name="ext_face_engine_summary">Native draws the unlock animation straight on the lock screen</string>
-    <string name="ext_face_engine_native">Native Super Island (recommended)</string>
-    <string name="ext_face_engine_classic">Classic notification Island</string>
+    <string name="ext_face_engine">Unlock Island style</string>
+    <string name="ext_face_engine_summary">Keep the module\'s built-in unlock Island, or switch to this fork\'s frosted Super Island</string>
+    <string name="ext_face_engine_native">Frosted Super Island (fork)</string>
+    <string name="ext_face_engine_classic">Module default</string>
     <string name="ext_face_glyph">Success glyph</string>
     <string name="ext_face_glyph_summary">Shown once face or fingerprint unlock succeeds</string>
     <string name="ext_face_glyph_smile">Smile</string>

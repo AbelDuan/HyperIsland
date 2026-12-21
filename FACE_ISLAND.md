@@ -1,18 +1,21 @@
 # 人脸解锁岛：从 SuperIsland 移植
 
-> 2026-12-12 建立。目标：把 HyperIsland 原本「通知 + 岛模板」的人脸解锁降锁岛，
-> 换成 [Tiamo-wow/SuperIsland](https://github.com/Tiamo-wow/SuperIsland) 的视图级实现。
+> 2026-12-12 建立，2026-12-21 调整为可选项。HyperIsland 自带的「通知 + 岛模板」解锁岛保持不变，
+> 本 fork 把 [Tiamo-wow/SuperIsland](https://github.com/Tiamo-wow/SuperIsland) 的视图级实现
+> 作为解锁岛设置里一个新的独立选项「磨砂超级岛（本 fork）」，默认仍走模块原版。
 > 本 fork 从 SuperIsland 0.7.0（内部版本 12，MIT）取代码。
 
-## 两套引擎
+## 两套解锁岛（解锁岛设置里的「解锁岛样式」选项）
 
-| 引擎 | 实现 | 开关值 |
+| 选项 | 实现 | 开关值 |
 | --- | --- | --- |
-| 原生超级岛（默认） | 直接挂 SystemUI 的解锁视图，在锁屏上画超级岛 / 中岛动画 | `native_super` |
-| 经典通知岛 | 原 HyperIsland 实现：发一条焦点通知，用岛模板画锁形→扫描→成功 | `classic` |
+| 模块原版（**默认**） | HyperIsland 自带的解锁岛：发一条焦点通知，用岛模板画锁形→扫描→成功 | `classic` |
+| 磨砂超级岛（本 fork） | 直接挂 SystemUI 的解锁视图，在锁屏上画磨砂超级岛动画 | `native_super` |
 
-键：`pref_face_unlock_island_engine`（面板「解锁动画引擎」）。
-总开关仍是 `pref_face_unlock_island`，两者互斥：原生引擎启用时不注册
+键：`pref_face_unlock_island_engine`（面板「解锁岛样式」）。
+没有显式选择时按 `classic` 处理，**模块自带的解锁岛原样保留**；选择「磨砂超级岛」后才走
+SuperIsland 的视图级实现。
+总开关仍是 `pref_face_unlock_island`，两套互斥：走磨砂超级岛时不注册
 `FaceUnlockStateHook` / `KeyguardUnlockStateHook`，避免两套同时在锁屏上抢焦点。
 
 ## 新增源码目录
@@ -127,7 +130,7 @@ SuperIsland 更新时，重取这些路径并覆盖本地同名文件，然后�
 | 现象 | 检查 |
 | --- | --- |
 | 面板没有新选项 | 装的 APK 版本号是否为 `-mimo.7` 及以上 |
-| 锁屏仍走旧通知岛 | `pref_face_unlock_island_engine` 是否为 `native_super`；改完要重启 SystemUI |
+| 锁屏仍是模块原版解锁岛 | `pref_face_unlock_island_engine` 是否为 `native_super`（面板「解锁岛样式」选「磨砂超级岛」）；改完要重启 SystemUI |
 | 完全没有解锁动画 | `logcat -s HyperIsland[FaceIsland]` 是否有 `native engine registered`；LSPosed 里 `miui.systemui.plugin` 是否勾选 |
 | 只有扫描没有成功图案 | 安全中心的图案素材读不到时走内置绘制，属正常；检查 `pref_face_unlock_island_native_glyph` |
 | 解锁后岛不收 | `pref_face_unlock_island_native_collapse`（进桌面后 / 出结果后）与保留时长 |

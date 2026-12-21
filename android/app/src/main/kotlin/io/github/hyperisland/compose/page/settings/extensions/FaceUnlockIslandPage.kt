@@ -37,21 +37,21 @@ internal fun FaceUnlockIslandPage(prefs: FlutterPrefsRepository, onBack: () -> U
     val restartRequired = stringResource(R.string.restart_scope_app)
 
     val enabled = rememberBooleanPreference(prefs, KEY_FACE_UNLOCK_ISLAND, false)
-    val engine = rememberStringPreference(prefs, FaceIslandPrefs.KEY_ENGINE, FaceIslandPrefs.ENGINE_NATIVE)
+    val engine = rememberStringPreference(prefs, FaceIslandPrefs.KEY_ENGINE, FaceIslandPrefs.ENGINE_CLASSIC)
     val native = engine.value == FaceIslandPrefs.ENGINE_NATIVE
 
-    // 原生引擎：磨砂超级岛，成功图案 / 宽度 / 解锁后保留
+    // 本 fork 的磨砂超级岛（解锁岛新选项）：成功图案 / 宽度 / 解锁后保留
     val glyph = rememberStringPreference(prefs, FaceIslandPrefs.KEY_NATIVE_GLYPH, FaceIslandPrefs.GLYPH_SMILE)
     val widthPercent = rememberLongPreference(prefs, FaceIslandPrefs.KEY_NATIVE_WIDTH_PERCENT, 100L)
     val desktopHold = rememberLongPreference(prefs, FaceIslandPrefs.KEY_NATIVE_DESKTOP_HOLD_MS, 800L)
 
-    // 经典引擎
+    // 模块原版解锁岛（默认保留）
     val firstFloat = rememberBooleanPreference(prefs, KEY_FACE_UNLOCK_FIRST_FLOAT, true)
     val animation = rememberStringPreference(prefs, KEY_FACE_UNLOCK_ANIMATION, MODE_DEFAULT)
     val keep = rememberBooleanPreference(prefs, KEY_FACE_UNLOCK_KEEP, false)
     val animationValues = listOf(MODE_DEFAULT, ANIMATION_LOCK, ANIMATION_LOCK_2)
 
-    val engineValues = listOf(FaceIslandPrefs.ENGINE_NATIVE, FaceIslandPrefs.ENGINE_CLASSIC)
+    val engineValues = listOf(FaceIslandPrefs.ENGINE_CLASSIC, FaceIslandPrefs.ENGINE_NATIVE)
     val glyphValues = listOf(
         FaceIslandPrefs.GLYPH_SMILE,
         FaceIslandPrefs.GLYPH_CHECK,
@@ -90,8 +90,8 @@ internal fun FaceUnlockIslandPage(prefs: FlutterPrefsRepository, onBack: () -> U
                     summary = stringResource(R.string.ext_face_engine_summary),
                     icon = null,
                     items = listOf(
-                        stringResource(R.string.ext_face_engine_native),
                         stringResource(R.string.ext_face_engine_classic),
+                        stringResource(R.string.ext_face_engine_native),
                     ),
                     selectedIndex = engineValues.indexOf(engine.value).coerceAtLeast(0),
                     enabled = enabled.value,
@@ -140,7 +140,7 @@ internal fun FaceUnlockIslandPage(prefs: FlutterPrefsRepository, onBack: () -> U
             }
         }
 
-        // 经典通知岛引擎的原有开关
+        // 模块原版解锁岛的原有开关
         item {
             SectionTitle(stringResource(R.string.ext_face_engine_classic))
             AppCard(modifier = Modifier.fillMaxWidth()) {
