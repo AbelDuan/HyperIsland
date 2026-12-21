@@ -38,6 +38,7 @@ object MiMoWorker {
     private const val POLL_MIN_MS = 150L
     private const val POLL_MAX_MS = 1_500L
     private const val BUSY_HEARTBEAT_MS = 600L
+    private const val PROBE_BACKOFF_MS = 10_000L
 
     @Volatile
     private var started = false
@@ -63,6 +64,7 @@ object MiMoWorker {
     private var pollScheduled = false
     private var pollDelayMs = POLL_MIN_MS
     private var busy = false
+    private var nextProbeAt = 0L
 
     private val pollTask = Runnable { poll() }
 
@@ -140,6 +142,28 @@ object MiMoWorker {
         })
         val id = claimed?.getString(MiMoProtocol.KEY_ID)
         if (claimed == null || id == null) {
+            val now = SystemClock.elapsedRealtime()
+            if (!initialized && now >= nextProbeAt) {
+                // 空闲探活：模型没初始化过就 init 一次并上报阶段（设置页「刷新状态」靠它看到 ready）。
+                // 失败也退避 10s，避免每次 claim 都重复 init。
+                nextProbeAt = now + PROBE_BACKOFF_MS
+                busy = true
+                inference.execute {
+                    val r = runCatching {
+                        awaitAppContext()
+                        ensureKit()
+                        if (!initialized) initModel()
+                    }
+                    if (r.isFailure) report("error:" + describe(r.exceptionOrNull()))
+                    busy = false
+                    h.post {
+                        activeUntil = SystemClock.elapsedRealtime() + ACTIVE_WINDOW_MS
+                        pollDelayMs = POLL_MIN_MS
+                        schedulePoll(0L)
+                    }
+                }
+                return
+            }
             pollDelayMs = (pollDelayMs * 2).coerceAtMost(POLL_MAX_MS)
             schedulePoll(pollDelayMs)
             return

@@ -71,6 +71,9 @@ SystemUI 进程（Hook）
   - **被杀恢复**：等待期间 broker 保持绑定 15s；worker 进程被 umms 杀 → `onServiceDisconnected`
     把 RUNNING 任务退回 PENDING 并马上重新 bind 唤醒；另有 25s 租约兜底（过期可重领，旧 token 的 complete 被拒绝）。
 - broker 的 `generate` 在等待循环里每次 `Thread.sleep(40)` 检查任务状态/截止时间，超时返回 `timeout`。
+- 状态检查（fork27）：provider 的 `state` 会主动 bind 唤醒 worker，并等最多 6s 拿到新鲜的
+  settled 阶段（`ready` / `error:…`）再返回；worker 空闲领不到任务时会 `initModel` 探活上报阶段。
+  所以进入设置页/点「刷新状态」会看到「已连接 · ready」，不会再因 60s 无心跳显示 `stale:ready`。
 - 建议把 `com.xiaomi.aiservice` 加电池白名单：`dumpsys deviceidle whitelist +com.xiaomi.aiservice`。
 
 ## 已知限制

@@ -81,20 +81,46 @@ internal object MiMoBroker {
 
     // ── SystemUI 侧入口 ──────────────────────────────────────────────────────
 
-    fun state(): Bundle = Bundle().apply {
-        val age = SystemClock.elapsedRealtime() - workerStageAt
-        val fresh = workerStage != null && age in 0..STATE_FRESH_MS
-        putBoolean(MiMoProtocol.KEY_READY, fresh && workerStage == "ready")
-        putString(
-            MiMoProtocol.KEY_DETAIL,
-            when {
-                fresh -> workerStage
-                bindFailure != null -> "bind-failed:$bindFailure"
-                workerStage != null -> "stale:$workerStage"
-                else -> "worker-not-attached"
-            },
-        )
+    fun state(): Bundle {
+        // 设置页进入/「刷新状态」会调这里：主动唤醒一次 worker 做健康检查。
+        // worker 收到 onBind 后 claim（没任务也会上报阶段）；若是冷进程，空闲时会 initModel 探活。
+        // 这里最多等 STATE_CHECK_MS 直到拿到新鲜的 settled 阶段（ready / error:...）。
+        val deadline = SystemClock.elapsedRealtime() + STATE_CHECK_MS
+        var lastWake = 0L
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val stage = workerStage
+            val age = SystemClock.elapsedRealtime() - workerStageAt
+            if (stage != null && age <= STATE_FRESH_MS && isSettledStage(stage)) break
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastWake > WAKE_RETRY_MS) {
+                val active = synchronized(lock) {
+                    jobs.any { it.state == State.PENDING || it.state == State.RUNNING }
+                }
+                if (!active) dropWake()
+                ensureWake()
+                lastWake = now
+            }
+            runCatching { Thread.sleep(60) }
+        }
+        scheduleReleaseWake()
+        val stage = workerStage
+        val fresh = stage != null && SystemClock.elapsedRealtime() - workerStageAt <= STATE_FRESH_MS
+        return Bundle().apply {
+            putBoolean(MiMoProtocol.KEY_READY, fresh && stage == "ready")
+            putString(
+                MiMoProtocol.KEY_DETAIL,
+                when {
+                    fresh -> stage
+                    bindFailure != null -> "bind-failed:$bindFailure"
+                    stage != null -> "stale:$stage"
+                    else -> "worker-not-attached"
+                },
+            )
+        }
     }
+
+    private fun isSettledStage(stage: String): Boolean =
+        stage == "ready" || stage.startsWith("error") || stage == "unavailable"
 
     fun generate(extras: Bundle?): Bundle {
         val prompt = extras?.getString(MiMoProtocol.KEY_PROMPT).orEmpty()
@@ -302,4 +328,5 @@ internal object MiMoBroker {
     }
 
     private const val STATE_FRESH_MS = 60_000L
+    private const val STATE_CHECK_MS = 6_000L
 }
