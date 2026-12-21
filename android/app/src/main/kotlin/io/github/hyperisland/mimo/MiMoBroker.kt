@@ -10,6 +10,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -21,10 +22,16 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * 之所以要多这一层：真正能调用系统 LLMKit 的只有 `com.xiaomi.aiservice` 进程内（Xposed 注入），
  * 而 SystemUI 与它不同进程，中间需要一个中立的地方排队、超时和回传。
+ *
+ * worker 用显式广播（[MiMoAttachReceiver]）注册自己的 Messenger；[attach] 收到后用
+ * `Message.replyTo` 把 [replyMessenger] 交还给 worker。不能用 ContentProvider 注册：
+ * Android 11+ 的包可见性过滤会让 aiservice 在 ContentResolver.call 时拿到
+ * `Unknown authority io.github.hyperisland.mimo`（aiservice 的 `<queries>` 里没有本模块）。
  */
 internal object MiMoBroker {
     private const val TAG = "HyperIsland[MiMoBroker]"
     private const val ATTACH_WAIT_MS = 5_000L
+    private const val WAIT_STEP_MS = 50L
 
     private val handler = Handler(Looper.getMainLooper()) { message ->
         when (message.what) {
@@ -50,7 +57,6 @@ internal object MiMoBroker {
     @Volatile
     private var context: Context? = null
 
-    private var attachLatch = CountDownLatch(1)
     private val pending = ConcurrentHashMap<String, Pending>()
 
     @Volatile
@@ -70,11 +76,25 @@ internal object MiMoBroker {
         if (value != null) context = value.applicationContext ?: value
     }
 
-    fun attach(messenger: Messenger?) {
+    /**
+     * 记录 worker 的 Messenger，并把 broker 的回传通道（[replyMessenger]）放进 ack 的
+     * `Message.replyTo` 交还给 worker。
+     */
+    fun attach(messenger: Messenger?, from: Context? = null) {
+        if (from != null && context == null) attachContext(from)
         if (messenger == null) return
         worker = messenger
-        attachLatch.countDown()
-        Log.i(TAG, "worker attached")
+        bindFailure = null
+        val ack = Message.obtain(null, MiMoProtocol.MSG_ATTACH_ACK).apply {
+            replyTo = replyMessenger
+        }
+        try {
+            messenger.send(ack)
+            Log.i(TAG, "worker attached")
+        } catch (t: Throwable) {
+            Log.w(TAG, "attach ack failed: ${t.javaClass.simpleName}")
+            worker = null
+        }
     }
 
     fun state(): Bundle = Bundle().apply {
@@ -123,20 +143,32 @@ internal object MiMoBroker {
                 slot.error?.let { failure(it) } ?: success(slot.text.orEmpty())
             }
         } catch (t: Throwable) {
+            // worker 进程死掉时旧 Messenger 的 isBinderAlive 可能还是 true，直到真正发消息才抛
             worker = null
-            attachLatch = CountDownLatch(1)
+            aiServiceRequested = false
             failure("ipc-failed:${t.javaClass.simpleName}")
         } finally {
             pending.remove(id)
         }
     }
 
+    /**
+     * AI 服务进程没起来时 Hook 不会加载：bind 一次把进程拉起来，然后等 worker 通过广播
+     * 注册回来。worker 注册是异步的，所以这里轮询 [ATTACH_WAIT_MS]（不再用一次性 latch，
+     * 否则首次超时之后 latch 永远停在 0，后续请求不会等待）。
+     */
     private fun awaitWorker(timeout: Long): Messenger? {
         worker?.takeIf { it.binder.isBinderAlive }?.let { return it }
+        // 上一轮绑定的服务可能已经被系统回收；每次都允许重新 bind 拉起 aiservice
+        aiServiceRequested = false
         requestAiServiceStart()
-        val wait = minOf(ATTACH_WAIT_MS, timeout)
-        runCatching { attachLatch.await(wait, TimeUnit.MILLISECONDS) }
-        return worker?.takeIf { it.binder.isBinderAlive }
+        val deadline = SystemClock.elapsedRealtime() + minOf(ATTACH_WAIT_MS, timeout)
+        while (true) {
+            worker?.takeIf { it.binder.isBinderAlive }?.let { return it }
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) return null
+            runCatching { Thread.sleep(minOf(WAIT_STEP_MS, remaining)) }
+        }
     }
 
     /** AI 服务进程没起来时 Hook 不会加载，绑定一次把进程拉起来（没有 request extra 时 onBind 返回 null，不影响）。 */
@@ -152,16 +184,23 @@ internal object MiMoBroker {
         }
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                Log.i(TAG, "aiservice bound")
                 runCatching { ctx.unbindService(this) }
             }
 
             override fun onServiceDisconnected(name: ComponentName?) = Unit
         }
-        runCatching { ctx.bindService(intent, connection, Context.BIND_AUTO_CREATE) }
-            .onFailure {
+        val bound = runCatching { ctx.bindService(intent, connection, Context.BIND_AUTO_CREATE) }
+            .getOrElse {
                 bindFailure = it.javaClass.simpleName
                 Log.w(TAG, "bind aiservice failed: ${it.javaClass.simpleName}")
+                false
             }
+        if (!bound) {
+            if (bindFailure == null) bindFailure = "bind-returned-false"
+            Log.w(TAG, "bind aiservice returned false")
+            aiServiceRequested = false
+        }
     }
 
     fun dispatchResult(message: Message) {

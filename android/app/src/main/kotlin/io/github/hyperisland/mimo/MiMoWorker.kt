@@ -2,7 +2,7 @@ package io.github.hyperisland.mimo
 
 import android.app.Application
 import android.content.Context
-import android.net.Uri
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -38,7 +38,7 @@ object MiMoWorker {
     private const val INIT_TIMEOUT_MS = 30_000L
     private const val CHAT_TIMEOUT_MS = 90_000L
     private const val ATTACH_RETRY_MS = 2_000L
-    private const val HEARTBEAT_MS = 60_000L
+    private const val HEARTBEAT_MS = 3_000L
 
     @Volatile
     private var started = false
@@ -78,6 +78,7 @@ object MiMoWorker {
         handler = Handler(thread.looper) { message ->
             when (message.what) {
                 MiMoProtocol.MSG_JOB -> onJob(message)
+                MiMoProtocol.MSG_ATTACH_ACK -> onAttachAck(message)
                 else -> Log.w(TAG, "unexpected message ${message.what}")
             }
             true
@@ -101,31 +102,49 @@ object MiMoWorker {
         handler?.post { attach() }
     }
 
+    private val attachRetry = object : Runnable {
+        override fun run() {
+            if (replyTo != null) return
+            attach()
+            handler?.postDelayed(this, ATTACH_RETRY_MS)
+        }
+    }
+
+    /**
+     * 通过显式广播把 worker 的 Messenger 注册给模块 App 进程。
+     *
+     * 原来走 `ContentResolver.call(content://io.github.hyperisland.mimo)`；Android 11+ 的
+     * 包可见性过滤让 aiservice（它的 `<queries>` 里只有自家与 aicr）对模块 provider 抛
+     * `Unknown authority io.github.hyperisland.mimo`，worker 永远注册不上。
+     * broker 收到广播后用 `Message.replyTo` 回传它的回传通道（见 [onAttachAck]）。
+     */
     private fun attach() {
+        if (replyTo != null) return
         val context = appContext ?: return
         val messenger = broker ?: return
-        val extras = Bundle().apply { putParcelable(MiMoProtocol.KEY_WORKER, messenger) }
-        try {
-            val ack = context.contentResolver.call(
-                Uri.parse(MiMoProtocol.URI),
-                MiMoProtocol.METHOD_ATTACH,
-                null,
-                extras,
-            )
-            @Suppress("DEPRECATION")
-            replyTo = ack?.getParcelable(MiMoProtocol.KEY_REPLY) as? Messenger
-            if (replyTo == null) {
-                // provider 未回传 reply 通道，等下一次重试
-                throw IllegalStateException("no-reply-channel")
-            }
-            status = "attached"
-            Log.i(TAG, "attached to broker")
-            report("installed")
-        } catch (t: Throwable) {
-            status = "waiting-broker"
-            Log.w(TAG, "attach failed: ${t.javaClass.simpleName}: ${t.message}", t)
-            handler?.postDelayed({ attach() }, ATTACH_RETRY_MS)
+        handler?.removeCallbacks(attachRetry)
+        val intent = Intent(MiMoProtocol.ACTION_ATTACH).apply {
+            setClassName(MiMoProtocol.BROKER_PACKAGE, MiMoProtocol.ATTACH_RECEIVER)
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+            putExtra(MiMoProtocol.KEY_WORKER, messenger)
         }
+        runCatching { context.sendBroadcast(intent) }
+            .onFailure { Log.w(TAG, "attach broadcast failed: ${it.javaClass.simpleName}: ${it.message}") }
+        status = "waiting-broker"
+        handler?.postDelayed(attachRetry, ATTACH_RETRY_MS)
+    }
+
+    private fun onAttachAck(message: Message) {
+        val reply = message.replyTo
+        if (reply == null) {
+            Log.w(TAG, "attach ack without reply channel")
+            return
+        }
+        replyTo = reply
+        status = "attached"
+        handler?.removeCallbacks(attachRetry)
+        Log.i(TAG, "attached to broker")
+        report("installed")
     }
 
     private fun currentApplication(): Context? = runCatching {
@@ -137,7 +156,23 @@ object MiMoWorker {
 
     private val heartbeat = object : Runnable {
         override fun run() {
-            if (replyTo == null || broker == null) attach()
+            val target = replyTo
+            if (target == null || broker == null) {
+                attach()
+            } else {
+                // 真发一条消息探测：对端进程已死时 isBinderAlive 可能仍是 true（没做过事务），
+                // 只有实际 send 才会抛 DeadObjectException。失败就重新广播注册。
+                val probe = Message.obtain(null, MiMoProtocol.MSG_STATE).apply {
+                    data = Bundle().apply { putString(MiMoProtocol.KEY_STAGE, status) }
+                }
+                try {
+                    target.send(probe)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "broker probe failed (${t.javaClass.simpleName}), re-attaching")
+                    replyTo = null
+                    attach()
+                }
+            }
             handler?.postDelayed(this, HEARTBEAT_MS)
         }
     }

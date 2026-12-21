@@ -40,6 +40,19 @@ object MiMoProtocol {
     const val MSG_JOB = 1
     const val MSG_RESULT = 2
     const val MSG_STATE = 3
+    const val MSG_ATTACH_ACK = 4
+
+    /**
+     * worker → broker 的注册通道。
+     *
+     * 不用 ContentProvider 注册：Android 11+ 的包可见性过滤会让 com.xiaomi.aiservice
+     * （其 <queries> 里没有本模块）在 ContentResolver.call 时抛
+     * IllegalArgumentException: Unknown authority io.github.hyperisland.mimo。
+     * 指向具体组件的显式广播不受这层过滤影响。
+     */
+    const val BROKER_PACKAGE = "io.github.hyperisland"
+    const val ATTACH_RECEIVER = "io.github.hyperisland.mimo.MiMoAttachReceiver"
+    const val ACTION_ATTACH = "io.github.hyperisland.mimo.action.ATTACH"
 
     const val MIN_TOKENS = 16
     const val MAX_TOKENS = 512

@@ -105,7 +105,17 @@ HyperIsland[MiMoWorker]: Chat terminal … chars>0
 | `error:ClassNotFoundException / NoSuchMethod` | 系统 SDK | 同上，重新反编译 aiservice 核对 |
 | `timeout` | 会话层 | worker 收到任务但没回；检查 `MSG_JOB` 分发与 reply 通道（本 fork 历史上踩过） |
 
-## 5. aiservice 升级后的核对方式（当前基线 4.2.17）
+> 注册通道（2026-12-21 起，3.3.8 fork17+）：worker → broker 的注册不走
+> `ContentResolver.call`，改为指向 `MiMoAttachReceiver` 的显式广播
+> （`MiMoProtocol.ACTION_ATTACH`）。Android 11+ 的包可见性过滤会让
+> `com.xiaomi.aiservice`（`<queries>` 里只有自家与 aicr）对模块 provider 抛
+> `Unknown authority io.github.hyperisland.mimo`，worker 永远注册不上。
+> broker 在 worker binder 失效时清掉 `aiServiceRequested` 并重新 `bindService`；
+> aiservice 被 MIUI `umms_fast_reclaim` 杀掉后能自动恢复。建议
+> `dumpsys deviceidle whitelist +com.xiaomi.aiservice`。
+> 4.2.19（2026-12-21）反射点与 4.2.17 相同，端到端已有 `ok=true,text=你好` 实测。
+
+## 5. aiservice 升级后的核对方式（当前基线 4.2.19）
 
 需要的反射点（全部在 `MiMoWorker` 里）：
 
