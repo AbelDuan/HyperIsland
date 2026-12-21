@@ -9,6 +9,7 @@ import android.os.HandlerThread
 import android.os.Message
 import android.os.Messenger
 import android.util.Log
+import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -25,8 +26,11 @@ import java.util.concurrent.TimeUnit
  * LLMKit(context).postChat(ChatRequest(api, [Message("user", text)], null, temp, maxTokens, true, false), cb, settings)
  * ```
  *
- * 任务通过 [MiMoBrokerProvider] 转发：worker 启动后把 [Messenger] 注册给 provider，
- * provider 收到 SystemUI 的 `generate` 请求后把 prompt 发给这里，结果原路回传。
+ * 任务通过 [MiMoBrokerProvider] 转发：broker（模块 App）每次发任务前 `bindService`
+ * `LLMManagerService` 并把回传通道放进 Intent 的 [MiMoProtocol.KEY_REPLY]；worker hook
+ * `onBind(Intent)` 拿到回传通道，再把自己的 [Messenger] 用 `MSG_ATTACH_ACK` 回给 broker。
+ * 不走 ContentResolver：Android 11+ 的包可见性过滤会让 aiservice 拿不到模块 provider 的
+ * authority（`Unknown authority io.github.hyperisland.mimo`）。
  *
  * 本类不得引用 Compose / 模块界面相关的任何类，避免在 AI 服务进程触发无关初始化。
  */
@@ -37,14 +41,14 @@ object MiMoWorker {
     private const val INIT_ALREADY_INITIALIZED = 10804
     private const val INIT_TIMEOUT_MS = 30_000L
     private const val CHAT_TIMEOUT_MS = 90_000L
-    private const val ATTACH_RETRY_MS = 2_000L
-    private const val HEARTBEAT_MS = 3_000L
+    private const val LLM_SERVICE_CLASS = "com.xiaomi.aiservice.llmmanager.LLMManagerService"
 
     @Volatile
     private var started = false
 
     private var loader: ClassLoader? = null
     private var handler: Handler? = null
+    @Volatile
     private var appContext: Context? = null
     private var broker: Messenger? = null
     private var replyTo: Messenger? = null
@@ -63,7 +67,7 @@ object MiMoWorker {
     @Volatile
     private var lastError: String? = null
 
-    fun install(classLoader: ClassLoader) {
+    fun install(module: XposedModule, classLoader: ClassLoader) {
         val process = runCatching { Application.getProcessName() }.getOrNull()
         if (process != MiMoProtocol.AI_SERVICE_PACKAGE) {
             Log.i(TAG, "skip: process=$process")
@@ -78,7 +82,6 @@ object MiMoWorker {
         handler = Handler(thread.looper) { message ->
             when (message.what) {
                 MiMoProtocol.MSG_JOB -> onJob(message)
-                MiMoProtocol.MSG_ATTACH_ACK -> onAttachAck(message)
                 else -> Log.w(TAG, "unexpected message ${message.what}")
             }
             true
@@ -86,8 +89,7 @@ object MiMoWorker {
         broker = Messenger(handler)
         Log.i(TAG, "worker installed in AIService process")
         handler?.post { awaitContext() }
-        // provider 进程可能随时被回收，worker 定期重新注册（幂等），保证状态与回传通道可用
-        handler?.postDelayed(heartbeat, HEARTBEAT_MS)
+        hookLlmServiceBind(module, classLoader)
     }
 
     // ── 与 provider 的桥 ──────────────────────────────────────────────────────
@@ -99,52 +101,69 @@ object MiMoWorker {
             return
         }
         appContext = context.applicationContext ?: context
-        handler?.post { attach() }
-    }
-
-    private val attachRetry = object : Runnable {
-        override fun run() {
-            if (replyTo != null) return
-            attach()
-            handler?.postDelayed(this, ATTACH_RETRY_MS)
-        }
     }
 
     /**
-     * 通过显式广播把 worker 的 Messenger 注册给模块 App 进程。
+     * broker 每次 `generate` 都会 `bindService(LLMManagerService)`，Intent 里带
+     * [MiMoProtocol.KEY_REPLY]（broker 的 Messenger）。hook `onBind(Intent)` 在服务端读到它，
+     * worker 就有了回传通道；再把 worker 自己的 Messenger 放进 `MSG_ATTACH_ACK` 的
+     * `Message.replyTo` 回给 broker。这样「broker 启动 → worker 启动」方向与系统拉起服务的
+     * 生命周期一致，不会出现 worker 反向广播反复唤醒被杀掉的模块进程。
      *
-     * 原来走 `ContentResolver.call(content://io.github.hyperisland.mimo)`；Android 11+ 的
-     * 包可见性过滤让 aiservice（它的 `<queries>` 里只有自家与 aicr）对模块 provider 抛
-     * `Unknown authority io.github.hyperisland.mimo`，worker 永远注册不上。
-     * broker 收到广播后用 `Message.replyTo` 回传它的回传通道（见 [onAttachAck]）。
+     * 反射点：`com.xiaomi.aiservice.llmmanager.LLMManagerService#onBind(Intent)`。
      */
-    private fun attach() {
-        if (replyTo != null) return
-        val context = appContext ?: return
-        val messenger = broker ?: return
-        handler?.removeCallbacks(attachRetry)
-        val intent = Intent(MiMoProtocol.ACTION_ATTACH).apply {
-            setClassName(MiMoProtocol.BROKER_PACKAGE, MiMoProtocol.ATTACH_RECEIVER)
-            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
-            putExtra(MiMoProtocol.KEY_WORKER, messenger)
+    private fun hookLlmServiceBind(module: XposedModule, classLoader: ClassLoader) {
+        runCatching {
+            val service = Class.forName(LLM_SERVICE_CLASS, false, classLoader)
+            val onBind = service.declaredMethods.firstOrNull {
+                it.name == "onBind" && it.parameterCount == 1
+            } ?: throw NoSuchMethodException("$LLM_SERVICE_CLASS.onBind(Intent)")
+            onBind.isAccessible = true
+            module.hook(onBind).intercept { chain ->
+                val intent = chain.args.getOrNull(0) as? Intent
+                @Suppress("DEPRECATION")
+                val channel = intent?.getParcelableExtra(MiMoProtocol.KEY_REPLY) as? Messenger
+                if (channel != null) onBrokerBind(channel)
+                chain.proceed()
+            }
+            Log.i(TAG, "LLMManagerService.onBind hooked")
+        }.onFailure {
+            Log.w(TAG, "hook LLMManagerService.onBind failed: ${it.javaClass.simpleName}: ${it.message}")
         }
-        runCatching { context.sendBroadcast(intent) }
-            .onFailure { Log.w(TAG, "attach broadcast failed: ${it.javaClass.simpleName}: ${it.message}") }
-        status = "waiting-broker"
-        handler?.postDelayed(attachRetry, ATTACH_RETRY_MS)
     }
 
-    private fun onAttachAck(message: Message) {
-        val reply = message.replyTo
-        if (reply == null) {
-            Log.w(TAG, "attach ack without reply channel")
-            return
+    /** 在 onBind 线程上调用：只记录通道，ack 与状态上报丢给 worker 线程。 */
+    private fun onBrokerBind(channel: Messenger) {
+        replyTo = channel
+        val messenger = broker
+        val stage = when {
+            initialized -> "ready"
+            kit != null -> "llmkit"
+            else -> "installed"
         }
-        replyTo = reply
-        status = "attached"
-        handler?.removeCallbacks(attachRetry)
-        Log.i(TAG, "attached to broker")
-        report("installed")
+        status = stage
+        Log.i(TAG, "broker bound")
+        handler?.post {
+            if (messenger != null) {
+                val ack = Message.obtain(null, MiMoProtocol.MSG_ATTACH_ACK).apply { replyTo = messenger }
+                runCatching { channel.send(ack) }
+                    .onFailure { Log.w(TAG, "attach ack failed: ${it.javaClass.simpleName}") }
+            }
+            report(stage)
+        }
+    }
+
+    /** 进程刚起来时 Application 可能还没创建（onPackageLoaded 早于 Application.onCreate），等它就绪。 */
+    private fun awaitAppContext() {
+        if (appContext != null) return
+        var waited = 0L
+        while (waited < 5_000L) {
+            currentApplication()?.let { appContext = it.applicationContext ?: it }
+            if (appContext != null) return
+            Thread.sleep(100L)
+            waited += 100L
+        }
+        throw IllegalStateException("context-unavailable")
     }
 
     private fun currentApplication(): Context? = runCatching {
@@ -153,29 +172,6 @@ object MiMoWorker {
         method.isAccessible = true
         method.invoke(null) as? Context
     }.getOrNull()
-
-    private val heartbeat = object : Runnable {
-        override fun run() {
-            val target = replyTo
-            if (target == null || broker == null) {
-                attach()
-            } else {
-                // 真发一条消息探测：对端进程已死时 isBinderAlive 可能仍是 true（没做过事务），
-                // 只有实际 send 才会抛 DeadObjectException。失败就重新广播注册。
-                val probe = Message.obtain(null, MiMoProtocol.MSG_STATE).apply {
-                    data = Bundle().apply { putString(MiMoProtocol.KEY_STAGE, status) }
-                }
-                try {
-                    target.send(probe)
-                } catch (t: Throwable) {
-                    Log.w(TAG, "broker probe failed (${t.javaClass.simpleName}), re-attaching")
-                    replyTo = null
-                    attach()
-                }
-            }
-            handler?.postDelayed(this, HEARTBEAT_MS)
-        }
-    }
 
     private fun onJob(msg: Message) {
         val data = msg.data ?: return
@@ -189,6 +185,7 @@ object MiMoWorker {
     private fun runJob(id: String, prompt: String, maxTokens: Int, temperature: Double) {
         val handlerRef = handler ?: return
         val result = runCatching {
+            awaitAppContext()
             ensureKit()
             if (!initialized) initModel()
             generate(prompt, maxTokens, temperature)
@@ -205,19 +202,17 @@ object MiMoWorker {
         if (result.isFailure) report("error:${describe(result.exceptionOrNull())}")
         val message = Message.obtain(null, MiMoProtocol.MSG_RESULT).apply { data = bundle }
         handlerRef.post {
-            val target = replyTo ?: run {
-                Log.w(TAG, "no reply channel, re-attaching")
-                replyTo = null
-                attach()
+            val target = replyTo
+            if (target == null) {
+                Log.w(TAG, "no reply channel, dropping result $id")
                 return@post
             }
             try {
                 target.send(message)
             } catch (t: Throwable) {
                 Log.w(TAG, "reply failed: ${t.javaClass.simpleName}")
-                // provider 进程可能重启过，重新注册
-                replyTo = null
-                attach()
+                // broker 重启后会重新 bindService 并把新通道带过来
+                if (replyTo === target) replyTo = null
             }
         }
     }

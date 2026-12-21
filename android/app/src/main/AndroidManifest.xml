@@ -115,12 +115,5 @@
             android:authorities="io.github.hyperisland.mimo"
             android:exported="true"
             android:enabled="true" />
-        <!--
-            AI 服务进程 worker 的注册入口：aiservice 被 Android 11+ 包可见性过滤挡住了
-            ContentResolver.call（Unknown authority），改用指向此组件的显式广播。
-        -->
-        <receiver
-            android:name=".mimo.MiMoAttachReceiver"
-            android:exported="true" />
     </application>
 </manifest>

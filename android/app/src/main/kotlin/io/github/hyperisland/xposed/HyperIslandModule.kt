@@ -243,7 +243,7 @@ class HyperIslandModule : XposedModule() {
 
             // 端侧模型：只有 AI 服务进程内才能调用系统 LLMKit，这里装 worker 负责真正推理。
             MiMoProtocol.AI_SERVICE_PACKAGE ->
-                MiMoWorker.install(param.defaultClassLoader)
+                MiMoWorker.install(this, param.defaultClassLoader)
 
             "com.miui.securitycenter" -> {
                 val enabled = ConfigManager.getBoolean("pref_clipboard_toast_conversion", false)

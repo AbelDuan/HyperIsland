@@ -105,15 +105,18 @@ HyperIsland[MiMoWorker]: Chat terminal … chars>0
 | `error:ClassNotFoundException / NoSuchMethod` | 系统 SDK | 同上，重新反编译 aiservice 核对 |
 | `timeout` | 会话层 | worker 收到任务但没回；检查 `MSG_JOB` 分发与 reply 通道（本 fork 历史上踩过） |
 
-> 注册通道（2026-12-21 起，3.3.8 fork17+）：worker → broker 的注册不走
-> `ContentResolver.call`，改为指向 `MiMoAttachReceiver` 的显式广播
-> （`MiMoProtocol.ACTION_ATTACH`）。Android 11+ 的包可见性过滤会让
-> `com.xiaomi.aiservice`（`<queries>` 里只有自家与 aicr）对模块 provider 抛
-> `Unknown authority io.github.hyperisland.mimo`，worker 永远注册不上。
-> broker 在 worker binder 失效时清掉 `aiServiceRequested` 并重新 `bindService`；
-> aiservice 被 MIUI `umms_fast_reclaim` 杀掉后能自动恢复。建议
-> `dumpsys deviceidle whitelist +com.xiaomi.aiservice`。
-> 4.2.19（2026-12-21）反射点与 4.2.17 相同，端到端已有 `ok=true,text=你好` 实测。
+> 注册通道（2026-12-21 起，3.3.8 fork17+）：worker 与 broker 的连接**由 broker 发起**：
+> broker 的 `generate` 先 `bindService(LLMManagerService)`，Intent 的 `KEY_REPLY` 带
+> broker 的 `Messenger`；worker hook 了 `LLMManagerService.onBind(Intent)`，用
+> `MSG_ATTACH_ACK` 的 `Message.replyTo` 回传 worker 的 `Messenger`。
+> 不走 `ContentResolver.call`：Android 11+ 包可见性过滤会让 aiservice 抛
+> `Unknown authority io.github.hyperisland.mimo`。worker 也不反向广播连 broker——
+> MIUI `umms` 回收空闲模块进程后会造成反复拉起。worker 已死时 broker 会清掉 worker
+> 重 bind 并重试一次。4.2.19（2026-12-21）反射点与 4.2.17 相同，`ok=true,text=你好` 实测。
+> 新增反射点：`com.xiaomi.aiservice.llmmanager.LLMManagerService#onBind(Intent)`。
+> 注意每次 bind 的 Intent 必须带唯一 data URI（`hyperisland-mimo://bind/<nanoTime>`）：
+> 同一个 filter key 的 IntentBindRecord 会被 AMS 复用（binder=null 时只回调 onNullBinding，
+> 不再调服务 onBind），worker 就拿不到新的回传通道。
 
 ## 5. aiservice 升级后的核对方式（当前基线 4.2.19）
 

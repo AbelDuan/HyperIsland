@@ -59,16 +59,21 @@ SystemUI 进程（Hook）
   - `HyperIsland[MiMoBroker]`：`worker attached`；
   - 失败时会打印 `job failed — <类型>: <信息>`（如 `init-failed:status=7,code=-1`）。
 - AI 服务进程没起来时，broker 会绑定一次 `LLMManagerService` 把进程拉起，再等 worker 注册（最多 5 s）。
-- worker → broker 的注册走**显式广播** `MiMoAttachReceiver`（`ACTION_ATTACH`），不是
-  `ContentResolver.call`：Android 11+ 的包可见性过滤会让 `com.xiaomi.aiservice`
-  （其 `<queries>` 只有自家与 aicr）对模块 provider 抛
-  `IllegalArgumentException: Unknown authority io.github.hyperisland.mimo`，worker 永远注册不上。
-  这是 3.3.8 fork17/fork18 修掉的。
-- broker 被系统回收后（`aiservice` 可能被 MIUI `umms_fast_reclaim` 杀掉）：`generate` 在 worker
-  binder 失效时会清掉 `aiServiceRequested` 并重新 `bindService`；worker 每 3 s 给 broker 的
-  Messenger 真发一条状态消息做探测（`isBinderAlive` 对已死 binder 可能仍是 true），
-  发送抛 `DeadObjectException` 就重发注册广播。
-- 建议把 `com.xiaomi.aiservice` 加电池白名单：`dumpsys deviceidle whitelist +com.xiaomi.aiservice`。
+- 通信方向（3.3.8 fork17 起）：broker（模块 App）每次发任务前 `bindService(LLMManagerService)`，
+  Intent 的 `KEY_REPLY` 里带 broker 的 `Messenger`；注入在 aiservice 的 worker hook 了
+  `LLMManagerService.onBind(Intent)`，拿到通道后用 `MSG_ATTACH_ACK` 的 `Message.replyTo`
+  把 worker 的 `Messenger` 回给 broker。worker 不再反向连 broker。
+  - 不能走 ContentProvider：Android 11+ 包可见性过滤让 `com.xiaomi.aiservice`（`<queries>`
+    只有自家与 aicr）抛 `Unknown authority io.github.hyperisland.mimo`。
+  - 也不要让 worker 广播唤醒模块进程：MIUI 的 umms 会频繁回收空闲的模块进程，worker 主动连
+    会造成「进程被拉起→被杀→再拉起」的循环。
+  - 每次 bind 的 Intent 要带**唯一的 data URI**（`hyperisland-mimo://bind/<nanoTime>`）：
+    AMS 按 Intent filter key 缓存 IntentBindRecord，同 key 的旧记录（received=true、binder 已
+    随服务进程死亡变成 null）不会再次触发服务 onBind，broker 只会收到 onNullBinding。
+- broker 的 `generate` 遇到 worker 进程已死（旧 Messenger 的 `isBinderAlive` 可能仍是 true，
+  发送才抛 `DeadObjectException`）会清掉 `worker` 重新 `bindService` 并重发一次，对上层透明。
+- 建议把 `com.xiaomi.aiservice` 加电池白名单：`dumpsys deviceidle whitelist +com.xiaomi.aiservice`
+  （内存紧时 umms 会把 aiservice 和模块进程一起回收）。
 
 ## 已知限制
 
