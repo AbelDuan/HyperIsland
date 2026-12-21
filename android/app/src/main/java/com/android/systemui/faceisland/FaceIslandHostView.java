@@ -69,19 +69,20 @@ public final class FaceIslandHostView extends FrameLayout {
         FrameLayout right = (FrameLayout) root.findViewById(resource(pluginContext, fake ? "fake_area_right" : "area_right", "id"));
         if (left == null || right == null) throw new IllegalStateException("原版左右区域未找到");
         // 以超级岛外缘为基准定位图标，避免宽度变化把图标推向区域中心。
-        FaceIslandRenderer lock = new FaceIslandRenderer(pluginContext, controller, this, 0,
-                        fake, false, checkGlyphMode, cycle, generation, treeToken);
+        // 左侧放面部识别扫描/结果动画，右侧放锁头；识别成功后右侧锁梁打开。
+        FaceIslandRenderer face = new FaceIslandRenderer(pluginContext, controller, this, 1,
+                fake, false, checkGlyphMode, cycle, generation, treeToken);
         int edgeDistanceDp = Math.max(0, Math.min(16,
                 8 - RuntimeSettings.iconEdgeOffsetDp()));
         int edgeDistancePx = dp(pluginContext, edgeDistanceDp);
-        lock.setTranslationX(edgeDistancePx - left.getPaddingLeft());
-        left.addView(lock,
+        face.setTranslationX(edgeDistancePx - left.getPaddingLeft());
+        left.addView(face,
                 new FrameLayout.LayoutParams(dp(pluginContext, 32), dp(pluginContext, 34),
                         Gravity.START | Gravity.CENTER_VERTICAL));
-        FaceIslandRenderer face = new FaceIslandRenderer(pluginContext, controller, this, 1,
-                fake, false, checkGlyphMode, cycle, generation, treeToken);
-        face.setTranslationX(right.getPaddingRight() - edgeDistancePx);
-        right.addView(face,
+        FaceIslandRenderer lock = new FaceIslandRenderer(pluginContext, controller, this, 0,
+                        fake, false, checkGlyphMode, cycle, generation, treeToken);
+        lock.setTranslationX(right.getPaddingRight() - edgeDistancePx);
+        right.addView(lock,
                 new FrameLayout.LayoutParams(dp(pluginContext, 32), dp(pluginContext, 34),
                         Gravity.END | Gravity.CENTER_VERTICAL));
         if (!debugPreview) {

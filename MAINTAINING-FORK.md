@@ -156,6 +156,7 @@ strings -a classes.dex | grep mimo_lora_offline_xiaoai   # API 名是否还在
 | `3.3.7-mimo.10` | 2026-12-12 | 修 `onPackageLoaded` 重入导致的 `init failed`（`defaultClassLoader` 为 null）；`HookRegistrar` 按类加载器加注册幂等 |
 | `3.3.7-mimo.14` | 2026-12-12 | 重入修复定稿；MiMo attach 失败日志带异常消息，便于定位。实机验证 `onInit failed` 计数 0 |
 | `3.3.8-fork15` | 2026-12-21 | 同步上游 3.3.8（代码基线 c7021115，与上游 main 一致）；版本号与上游 Release APK 对齐为 `3.3.8(2026121001)`；解锁岛新增「解锁岛样式」选项：默认保留模块原版，`磨砂超级岛（本 fork）` 为新增独立选项 |
+| `3.3.8-fork16` | 2026-12-21 | `FaceIslandHostView` 左右对调：左侧面部扫描动画、右侧锁头（识别成功开锁），对齐用户记忆中的 SuperIsland 呈现 |
 
 `3.3.7-mimo.14` 实机验证（同机）：
 

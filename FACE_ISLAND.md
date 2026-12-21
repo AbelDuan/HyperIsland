@@ -18,6 +18,13 @@ SuperIsland 的视图级实现。
 总开关仍是 `pref_face_unlock_island`，两套互斥：走磨砂超级岛时不注册
 `FaceUnlockStateHook` / `KeyguardUnlockStateHook`，避免两套同时在锁屏上抢焦点。
 
+### 磨砂超级岛的左右构成（`FaceIslandHostView`）
+
+- **左侧**：面部扫描 / 结果动画（`SIDE_FACE`，绿色光感扫描环；成功图案为笑脸 / 对勾 / 动态光环）。
+- **右侧**：锁头（`SIDE_LOCK`）；识别期间保持闭合，识别成功后按 `shackleAngle` 打开锁梁。
+- 小岛（`small=true`）沿用单槽，只画左侧动画。
+- 这一左右顺序在 2026-12-21 fork16 已与用户记忆中 SuperIsland 的呈现对齐（原先继承自 SuperIsland 0.7.0 的锁左 / 脸右已对调）。
+
 ## 新增源码目录
 
 ```
